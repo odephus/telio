@@ -95,7 +95,7 @@ final class Accessories implements AutoCloseable, BluetoothProfile.ServiceListen
         for (BluetoothDevice device : active.values()) {
             if (count++ == 4) break;
             String name = device.getName();
-            if (name == null || name.trim().isEmpty()) name = "Bluetooth aksesuarı";
+            if (name == null || name.trim().isEmpty()) name = Language.localized(context).getString(R.string.bluetooth_accessory);
             name = name.replace('|', ' ').replaceAll("[\\p{Cntrl}\\p{Cf}]", "");
             int end = name.offsetByCodePoints(0, Math.min(20, name.codePointCount(0, name.length())));
             String address = device.getAddress();

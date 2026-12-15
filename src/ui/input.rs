@@ -1,3 +1,4 @@
+use super::language::t;
 use super::wide;
 use std::ptr::null;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -50,7 +51,7 @@ pub(super) fn ask(owner: HWND, title: &str, label: &str, value: &str) -> Option<
         [104, 55, 52, 16],
         IDOK as u16,
         0x80,
-        "Uygula",
+        t("Uygula", "Apply"),
     );
     item(
         &mut words,
@@ -58,7 +59,7 @@ pub(super) fn ask(owner: HWND, title: &str, label: &str, value: &str) -> Option<
         [162, 55, 52, 16],
         IDCANCEL as u16,
         0x80,
-        "Vazgeç",
+        t("Vazgeç", "Cancel"),
     );
     if !words.len().is_multiple_of(2) {
         words.push(0);

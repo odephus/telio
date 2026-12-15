@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -39,6 +40,7 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button pick;
     private Button share;
+    private Button found;
     private final Runnable refresh = this::refresh;
     private AndroidUpdate updates;
     private TextView updateStatus;
@@ -46,6 +48,10 @@ public final class MainActivity extends Activity {
     private boolean updateVisible;
     private boolean waitForInstallPermission;
     private final Runnable refreshUpdate = this::refreshUpdate;
+
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(Language.localized(base));
+    }
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -75,7 +81,10 @@ public final class MainActivity extends Activity {
         logo.setBackground(shape(SURFACE, 14));
         content.addView(logo, new LinearLayout.LayoutParams(dp(52), dp(52)));
         add(content, label("Telio", 36, TEXT, true), 16);
-        add(content, label("Telefon durumunu Bluetooth ile bilgisayarında gör.", 16, MUTED, false), 4);
+        add(content, label(getString(R.string.description), 16, MUTED, false), 4);
+        Button language = button(getString(R.string.language), BACKGROUND, MINT);
+        language.setOnClickListener(view -> chooseLanguage());
+        add(content, language, 8);
 
         status = label("", 16, MINT, true);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -83,22 +92,22 @@ public final class MainActivity extends Activity {
         status.setPadding(dp(16), dp(15), dp(16), dp(15));
         add(content, status, 25);
 
-        add(content, label("Windows bilgisayarı", 15, TEXT, true), 24);
-        pick = button("Bilgisayar seç", SURFACE, TEXT);
+        add(content, label(getString(R.string.windows_pc), 15, TEXT, true), 24);
+        pick = button(getString(R.string.choose_pc), SURFACE, TEXT);
         pick.setOnClickListener(view -> chooseComputer());
         add(content, pick, 8);
-        Button settings = button("Bluetooth ayarlarını aç", BACKGROUND, MINT);
+        Button settings = button(getString(R.string.open_bluetooth_settings), BACKGROUND, MINT);
         settings.setOnClickListener(view -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
         add(content, settings, 3);
 
-        share = button("Paylaşımı başlat", MINT, BACKGROUND);
+        share = button(getString(R.string.start_sharing), MINT, BACKGROUND);
         share.setOnClickListener(view -> {
             if (TelemetryService.state.running) stopService(service());
             else startSharing();
         });
         add(content, share, 18);
         Switch allowFinder = new Switch(this);
-        allowFinder.setText("Bu bilgisayar telefonu çaldırabilsin");
+        allowFinder.setText(R.string.allow_find);
         allowFinder.setTextColor(TEXT);
         android.content.SharedPreferences preferences = getSharedPreferences(TelemetryService.PREFERENCES, MODE_PRIVATE);
         allowFinder.setChecked(preferences.getBoolean(FindTone.ALLOWED, false));
@@ -107,18 +116,19 @@ public final class MainActivity extends Activity {
             if (!enabled) TelemetryService.stopFinder();
         });
         add(content, allowFinder, 20);
-        Button silence = button("Bulma sesini durdur", SURFACE, MINT);
-        silence.setOnClickListener(view -> TelemetryService.stopFinder());
-        add(content, silence, 4);
-        add(content, label("Telio güncellemeleri", 15, TEXT, true), 22);
+        found = button(getString(R.string.found_it), MINT, BACKGROUND);
+        found.setOnClickListener(view -> TelemetryService.stopFinder());
+        found.setVisibility(TelemetryService.isFinding() ? View.VISIBLE : View.GONE);
+        add(content, found, 4);
+        add(content, label(getString(R.string.updates), 15, TEXT, true), 22);
         updateStatus = label("", 14, MUTED, false);
         updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(content, updateStatus, 6);
-        updateButton = button("Güncelle", SURFACE, MINT);
+        updateButton = button(getString(R.string.update), SURFACE, MINT);
         updateButton.setOnClickListener(view -> requestUpdate());
         add(content, updateButton, 5);
         refreshUpdate();
-        add(content, label("Önce Windows ile telefonu eşleştir. Paylaşımı başlattıktan sonra Windows'taki Telio'dan telefonunu seç.", 14, MUTED, false), 14);
+        add(content, label(getString(R.string.setup_hint), 14, MUTED, false), 14);
     }
 
     @Override protected void onStart() {
@@ -176,7 +186,7 @@ public final class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
             } catch (ActivityNotFoundException | SecurityException noSettings) {
                 waitForInstallPermission = false;
-                updateStatus.setText("Android ayarlarından Telio için uygulama kurma izni ver.");
+                updateStatus.setText(R.string.update_permission);
             }
         } else {
             updates.install();
@@ -184,7 +194,7 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshUpdate() {
-        updateStatus.setText(updates.description());
+        updateStatus.setText(updates.description(this));
         updateButton.setVisibility(updates.hasUpdate() ? View.VISIBLE : View.GONE);
         updateButton.setEnabled(updates.canInstall());
         if (updateVisible) {
@@ -192,10 +202,27 @@ public final class MainActivity extends Activity {
             if (confirmation != null) {
                 try { startActivity(confirmation); }
                 catch (ActivityNotFoundException | SecurityException unavailable) {
-                    updateStatus.setText("Android kurulum ekranı açılamadı. Telio bildiriminden tekrar dene.");
+                    updateStatus.setText(R.string.update_screen_failed);
                 }
             }
         }
+    }
+
+    private void chooseLanguage() {
+        String selected = Language.selected(this);
+        String[] tags = {"", "tr", "en"};
+        String[] choices = {getString(R.string.language_system), "Türkçe", "English"};
+        int current = "tr".equals(selected) ? 1 : "en".equals(selected) ? 2 : 0;
+        new AlertDialog.Builder(this).setTitle(R.string.language)
+            .setSingleChoiceItems(choices, current, (dialog, choice) -> {
+                dialog.dismiss();
+                if (!selected.equals(tags[choice])) {
+                    Language.select(this, tags[choice]);
+                    TelemetryService.refreshSharing();
+                    updates.refreshNoticeLanguage();
+                    recreate();
+                }
+            }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void chooseComputer() {
@@ -205,13 +232,13 @@ public final class MainActivity extends Activity {
         }
         BluetoothAdapter bluetooth = TelemetryService.adapter(this);
         if (bluetooth == null || !bluetooth.isEnabled()) {
-            showMessage("Bluetooth'u aç", "Windows ile eşleştirmek için Bluetooth ayarlarını aç.", true);
+            showMessage(R.string.enable_bluetooth, R.string.open_settings_to_pair, true);
             return;
         }
         List<BluetoothDevice> devices = new ArrayList<>(bluetooth.getBondedDevices());
         Collections.sort(devices, (left, right) -> String.CASE_INSENSITIVE_ORDER.compare(deviceName(left), deviceName(right)));
         if (devices.isEmpty()) {
-            showMessage("Eşleştirilmiş cihaz yok", "Telefonu Windows'un Bluetooth ayarlarından eşleştir.", true);
+            showMessage(R.string.no_paired_devices, R.string.pair_from_windows, true);
             return;
         }
         String[] labels = new String[devices.size()];
@@ -221,13 +248,13 @@ public final class MainActivity extends Activity {
             labels[i] = deviceName(device) + "  ·  " + device.getAddress();
             if (device.getAddress().equals(selectedAddress())) selected = i;
         }
-        new AlertDialog.Builder(this).setTitle("Windows bilgisayarını seç")
+        new AlertDialog.Builder(this).setTitle(R.string.choose_windows_pc)
             .setSingleChoiceItems(labels, selected, (dialog, index) -> {
                 getSharedPreferences(TelemetryService.PREFERENCES, MODE_PRIVATE).edit()
                     .putString(TelemetryService.COMPUTER, devices.get(index).getAddress()).apply();
                 dialog.dismiss();
                 refresh();
-            }).setNegativeButton("Vazgeç", null).show();
+            }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void startSharing() {
@@ -249,7 +276,7 @@ public final class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(service());
             else startService(service());
         } catch (SecurityException | IllegalStateException failure) {
-            showMessage("Paylaşım başlatılamadı", "Telio açıkken Bluetooth iznini ve eşleştirmeyi kontrol et.", false);
+            showMessage(R.string.sharing_failed, R.string.checking_pairing, false);
         }
     }
 
@@ -259,9 +286,9 @@ public final class MainActivity extends Activity {
             if (connectAllowed()) {
                 chooseComputer();
             } else {
-                new AlertDialog.Builder(this).setTitle("Bluetooth izni gerekiyor")
-                    .setMessage("Bilgisayar seçmek için Telio'ya Yakındaki Cihazlar iznini ver.")
-                    .setNegativeButton("Vazgeç", null).setPositiveButton("Uygulama ayarları", (dialog, which) ->
+                new AlertDialog.Builder(this).setTitle(R.string.bluetooth_permission)
+                    .setMessage(R.string.nearby_permission)
+                    .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.app_settings, (dialog, which) ->
                         startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))))
                     .show();
             }
@@ -272,12 +299,14 @@ public final class MainActivity extends Activity {
 
     private void refresh() {
         boolean running = TelemetryService.state.running;
-        status.setText(TelemetryService.state.message);
+        boolean finding = TelemetryService.isFinding();
+        status.setText(finding ? R.string.tap_found_it : TelemetryService.state.message);
         status.setTextColor(running ? MINT : MUTED);
+        found.setVisibility(finding ? View.VISIBLE : View.GONE);
         BluetoothDevice selected = selectedDevice();
-        pick.setText(selected == null ? "Bilgisayar seç" : deviceName(selected) + "  ▾");
+        pick.setText(selected == null ? getString(R.string.choose_pc) : deviceName(selected) + "  ▾");
         pick.setEnabled(!running);
-        share.setText(running ? "Paylaşımı durdur" : "Paylaşımı başlat");
+        share.setText(running ? R.string.stop_sharing : R.string.start_sharing);
     }
 
     private BluetoothDevice selectedDevice() {
@@ -301,18 +330,18 @@ public final class MainActivity extends Activity {
 
     private String deviceName(BluetoothDevice device) {
         String name = device.getName();
-        return name == null || name.trim().isEmpty() ? "Bluetooth cihazı" : name;
+        return name == null || name.trim().isEmpty() ? getString(R.string.bluetooth_device) : name;
     }
 
     private Intent service() { return new Intent(this, TelemetryService.class); }
 
-    private void showMessage(String title, String message, boolean settings) {
+    private void showMessage(int title, int message, boolean settings) {
         AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(title).setMessage(message);
         if (settings) {
-            dialog.setNegativeButton("Vazgeç", null).setPositiveButton("Bluetooth ayarları",
+            dialog.setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.bluetooth_settings,
                 (value, which) -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
         } else {
-            dialog.setPositiveButton("Tamam", null);
+            dialog.setPositiveButton(android.R.string.ok, null);
         }
         dialog.show();
     }

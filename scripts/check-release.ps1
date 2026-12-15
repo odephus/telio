@@ -5,6 +5,11 @@ $env:GCM_INTERACTIVE = 'never'
 $repo = 'odephus/telio'
 $headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'Telio-Updater'; 'X-GitHub-Api-Version' = '2022-11-28' }
 
+function Update-Text([string]$Turkish, [string]$English) {
+    if ($env:TELIO_UI_LANGUAGE -eq 'en') { return $English }
+    return $Turkish
+}
+
 function Name-Version([string]$tag) {
     if ($tag -notmatch '^v?(\d{1,6}\.\d{1,6}\.\d{1,6})(?:-(?:preview|rc)\.(\d{1,6}))?$') { return $null }
     $base = [version]$Matches[1]
@@ -21,10 +26,10 @@ function Save-Asset($asset, [string]$destination) {
         try {
             $assetHeaders = $headers.Clone()
             $assetHeaders.Accept = 'application/octet-stream'
-            if ($asset.id -notmatch '^\d+$') { throw 'Sürüm dosyası kimliği geçersiz.' }
+            if ($asset.id -notmatch '^\d+$') { throw (Update-Text 'Sürüm dosyası kimliği geçersiz.' 'Invalid release asset ID.') }
             Invoke-WebRequest -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases/assets/$($asset.id)" -Headers $assetHeaders -TimeoutSec 30 -OutFile $temporary
             if ((Get-Item -LiteralPath $temporary).Length -ne $asset.size -or (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) {
-                throw 'Güncelleme dosyasının boyutu veya SHA-256 değeri doğrulanamadı.'
+                throw (Update-Text 'Güncelleme dosyasının boyutu veya SHA-256 değeri doğrulanamadı.' 'The update file size or SHA-256 digest could not be verified.')
             }
             Move-Item -LiteralPath $temporary -Destination $destination -Force
         } finally {
@@ -36,14 +41,14 @@ function Save-Asset($asset, [string]$destination) {
 
 try {
     $current = Name-Version $env:TELIO_CURRENT_VERSION
-    if (-not $current) { throw 'Uygulamanın sürümü okunamadı.' }
+    if (-not $current) { throw (Update-Text 'Uygulamanın sürümü okunamadı.' 'Could not read the application version.') }
     $url = "https://api.github.com/repos/$repo/releases?per_page=30"
     try { $releases = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 15 }
     catch {
         if ([int]$_.Exception.Response.StatusCode -notin 401, 404 -or -not (Get-Command git.exe -ErrorAction SilentlyContinue)) { throw }
         $credential = @('protocol=https', 'host=github.com', '') -join "`n"
         $secret = ($credential + "`n") | git.exe credential fill 2>$null | Where-Object { $_.StartsWith('password=') } | Select-Object -First 1
-        if (-not $secret) { throw 'Özel Telio deposunu okumak için bu bilgisayarda GitHub oturumu gerekiyor.' }
+        if (-not $secret) { throw (Update-Text 'Özel Telio deposunu okumak için bu bilgisayarda GitHub oturumu gerekiyor.' 'Sign in to GitHub on this computer to read the private Telio repository.') }
         $headers.Authorization = 'Bearer ' + $secret.Substring(9)
         $releases = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 15
         $secret = $null

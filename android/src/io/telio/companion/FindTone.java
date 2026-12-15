@@ -13,11 +13,17 @@ import android.os.Looper;
 final class FindTone {
     static final String ALLOWED = "allowFindTone";
     private final Context context;
+    private final Runnable onChanged;
     private final Handler timer = new Handler(Looper.getMainLooper());
     private final Runnable stopLater = this::stop;
     private AudioTrack track;
 
-    FindTone(Context context) { this.context = context; }
+    FindTone(Context context, Runnable onChanged) {
+        this.context = context;
+        this.onChanged = onChanged;
+    }
+
+    synchronized boolean isPlaying() { return track != null; }
 
     synchronized int status() {
         if (!context.getSharedPreferences(TelemetryService.PREFERENCES, Context.MODE_PRIVATE).getBoolean(ALLOWED, false)) return 0;
@@ -63,6 +69,7 @@ final class FindTone {
             }
             track.play();
             timer.postDelayed(stopLater, 10_000);
+            onChanged.run();
         } catch (IllegalStateException | IllegalArgumentException | UnsupportedOperationException unavailable) {
             stop();
         }
@@ -73,6 +80,7 @@ final class FindTone {
         if (track != null) {
             track.release();
             track = null;
+            onChanged.run();
         }
     }
 }

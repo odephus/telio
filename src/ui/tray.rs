@@ -1,4 +1,5 @@
 use super::TRAY_EVENT;
+use super::language::{t, tf};
 use crate::bluetooth::Notice;
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
@@ -121,11 +122,20 @@ impl Tray {
         icon.uFlags = NIF_INFO;
         icon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
         let (title, level) = match notice {
-            Notice::Low(level) => ("Telio · Düşük pil", level),
-            Notice::Target(level) => ("Telio · Şarj hedefi doldu", level),
+            Notice::Low(level) => (t("Telio · Düşük pil", "Telio · Low battery"), level),
+            Notice::Target(level) => (
+                t("Telio · Şarj hedefi doldu", "Telio · Charge target reached"),
+                level,
+            ),
         };
         copy_utf16(title, &mut icon.szInfoTitle);
-        copy_utf16(&format!("Pil seviyesi %{level} · {name}"), &mut icon.szInfo);
+        copy_utf16(
+            &tf!(
+                "Pil seviyesi %{level} · {name}",
+                "Battery level {level}% · {name}"
+            ),
+            &mut icon.szInfo,
+        );
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &icon);
         }

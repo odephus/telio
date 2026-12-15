@@ -7,7 +7,7 @@ Windows için Rust tabanlı, üstte kalabilen bir Android durum widget’ı. Pil
 1. `dist/Telio-Android.apk` dosyasını telefona kopyala, kur ve **Telio**’yu aç.
 2. Windows’un **Bluetooth ve cihazlar** ayarlarından telefonunu eşleştir.
 3. Telefonda **Bilgisayar seç** düğmesine bas, istenen **Yakındaki Cihazlar** iznini ver ve eşleştirdiğin Windows bilgisayarını seç. Ardından **Paylaşımı başlat** düğmesine bas.
-4. Bilgisayarda `dist/Telio-1.3.exe` dosyasını aç. **Telefon seç** menüsünden telefonunu seç. Telio, son başarılı bağlantıyı sonraki açılışta yeniden dener.
+4. Bilgisayarda `dist/Telio-1.3.1.exe` dosyasını aç. **Telefon seç** menüsünden telefonunu seç. Telio, son başarılı bağlantıyı sonraki açılışta yeniden dener.
 
 Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm ve üzerinden geçen süre görünür. Telio yeniden bağlanmayı dener. Paylaşımı telefondaki **Paylaşımı durdur** düğmesinden veya Telio bildiriminden kapatabilirsin.
 
@@ -18,7 +18,8 @@ Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm 
 - **Düşük pil uyarısı** için 1–99 arası özel bir yüzde girilebilir. Varsayılan %20’dir. **Şarj hedefi** 1–100 arasında seçilebilir ve bir şarj seansında bir kez bildirim verir. Alanı boş bırakarak ilgili bildirimi kapatabilirsin.
 - **Son 1 saat** grafiğinde şarja takma, çıkarma ve bağlantı kesilmesi işaretlenir. Ölçümün üzerine geldiğinde saat ve yüzde görünür. Son gözlenen şarj seansının süresi ve başlangıç/bitiş yüzdesi altta gösterilir. Grafik geçmişi oturum boyunca bellekte tutulur.
 - Global kısayol varsayılan olarak `Ctrl+Alt+T` ve menüden değiştirilebilir. Widget aynı ekrandaki tam ekran uygulamaların arkasına çekilir ve tam ekran kapanınca geri gelir. **Bağlantı teşhisi** eşleştirme, Bluetooth bağlantısı ve veri aşamalarını gösterir.
-- Telefonu çaldırmak için Android’de **Bu bilgisayar telefonu çaldırabilsin** seçeneğini aç. Windows menüsünden **Telefonu çaldır** seçeneği, bağlı telefonda on saniyelik bir ses başlatır. İki uygulamadan da durdurabilirsin. Sessiz mod ve Rahatsız Etmeyin durumu dikkate alınır.
+- **Dil / Language** menüsü Windows ve Android’de Türkçe, İngilizce veya sistem dilini seçer.
+- Telefonu çaldırmak için Android’de **Bu bilgisayar telefonu çaldırabilsin** seçeneğini aç. Windows menüsünden **Telefonu çaldır** seçeneği, bağlı telefonda on saniyelik bir ses başlatır. Sesi telefondaki Telio’dan, Telio bildiriminden veya Windows’tan **Evet, buldum** ile durdurabilirsin. Sessiz mod ve Rahatsız Etmeyin durumu dikkate alınır.
 
 ## Uyumluluk
 
@@ -30,7 +31,7 @@ Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm 
 - Aksesuar listesi paylaşım için seçtiğin bilgisayarı içermez. Telio, Android’in bildirdiği aksesuar pil değerlerini ve uygun bağlı cihazlarda BLE Battery Service verisini okur. Pilini paylaşmayan aksesuarlar `—` ile görünür.
 - Telefon, seçtiğin eşleştirilmiş bilgisayara verileri şifreli Bluetooth bağlantısıyla gönderir. Ekran kilitliyken veri iletiminin sürmesi için uygulama, bilgisayar bağlıyken telefonu kısmi uyanık tutar.
 
-`Telio-1.3.exe --demo` örnek verilerle widget’ı açar.
+`Telio-1.3.1.exe --demo` örnek verilerle widget’ı açar.
 
 ## GitHub sürümleri
 

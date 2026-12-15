@@ -1,4 +1,5 @@
 mod input;
+mod language;
 mod paint;
 mod settings;
 mod tray;
@@ -12,6 +13,7 @@ use crate::phone_update::PhoneUpdateStatus;
 use crate::protocol::{
     Accessory, BatteryDetails, Finder, PhoneInfo, Power, Ringer, Source, Telemetry,
 };
+use language::{Language, t, tf};
 use settings::{MiniLine, Settings, Shortcut, Updates};
 use std::cell::Cell;
 use std::mem::size_of;
@@ -67,6 +69,7 @@ const MENU_UPDATE_OFF: usize = 31;
 const MENU_UPDATE_STABLE: usize = 32;
 const MENU_UPDATE_ROLLING: usize = 33;
 const MENU_UPDATE_PHONE: usize = 34;
+const MENU_LANGUAGE_BASE: usize = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -162,8 +165,8 @@ impl Widget {
                 finder: Finder::Ready,
                 update: None,
                 accessories: [
-                    Accessory::new("Kablosuz kulaklık", Some(64)),
-                    Accessory::new("Saat", Some(82)),
+                    Accessory::new(t("Kablosuz kulaklık", "Wireless headphones"), Some(64)),
+                    Accessory::new(t("Saat", "Watch"), Some(82)),
                     Accessory::default(),
                     Accessory::default(),
                 ],
@@ -199,7 +202,7 @@ impl Widget {
         };
         Snapshot {
             device: Some(Device {
-                name: "Örnek Android".into(),
+                name: t("Örnek Android", "Sample Android").into(),
                 address: 0,
             }),
             status: Status::Live,
@@ -218,11 +221,17 @@ impl Widget {
 }
 
 pub fn run(demo: bool) {
-    if open(demo).is_err() {
+    let settings = Settings::load();
+    settings.language.apply();
+    if open(demo, settings).is_err() {
         unsafe {
             MessageBoxW(
                 null_mut(),
-                w!("Telio penceresi başlatılamadı."),
+                wide(t(
+                    "Telio penceresi başlatılamadı.",
+                    "Could not open the Telio widget.",
+                ))
+                .as_ptr(),
                 w!("Telio"),
                 MB_OK | MB_ICONERROR,
             )
@@ -230,7 +239,7 @@ pub fn run(demo: bool) {
     }
 }
 
-fn open(demo: bool) -> Result<(), ()> {
+fn open(demo: bool, settings: Settings) -> Result<(), ()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(null());
@@ -246,7 +255,6 @@ fn open(demo: bool) -> Result<(), ()> {
         if RegisterClassW(&class) == 0 {
             return Err(());
         }
-        let settings = Settings::load();
         let dpi = GetDpiForSystem().max(96);
         let (width, height) = size(settings.mini, dpi);
         let mut area = RECT::default();
@@ -386,7 +394,7 @@ unsafe extern "system" fn window_proc(
                 if widget.phone_check_prompt.replace(false) {
                     info(
                         window,
-                        "Telefon güncellemesi",
+                        t("Telefon güncellemesi", "Phone update"),
                         &phone_update_message(widget),
                     );
                 }
@@ -743,14 +751,21 @@ fn update_prompt(window: HWND, widget: &Widget) {
     match widget.updates.state() {
         ResultState::Current => info(
             window,
-            "Güncellemeler",
-            "Bu kanalda daha yeni bir Windows sürümü bulunamadı. APK durumunu Telefon güncellemesi menüsünden görebilirsin.",
+            t("Güncellemeler", "Updates"),
+            t(
+                "Bu kanalda daha yeni bir Windows sürümü bulunamadı. APK durumunu Telefon güncellemesi menüsünden görebilirsin.",
+                "This channel has no newer Windows version. Check the APK under Phone update.",
+            ),
         ),
-        ResultState::Failed(error) => info(window, "Güncelleme kontrolü", &error),
+        ResultState::Failed(error) => info(
+            window,
+            t("Güncelleme kontrolü", "Check for updates"),
+            &error,
+        ),
         ResultState::Ready { tag, .. } => {
             let accepted = unsafe {
-                MessageBoxW(window, wide(&format!("Telio {tag} indirildi ve doğrulandı. Şimdi yeniden başlatıp uygulayalım mı?")).as_ptr(),
-                w!("Telio güncellemesi"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
+                MessageBoxW(window, wide(&tf!("Telio {tag} indirildi ve doğrulandı. Şimdi yeniden başlatıp uygulayalım mı?", "Telio {tag} was downloaded and verified. Restart to install it now?")).as_ptr(),
+                wide(t("Telio güncellemesi", "Telio update")).as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
             };
             if accepted {
                 if widget.updates.install() {
@@ -760,8 +775,11 @@ fn update_prompt(window: HWND, widget: &Widget) {
                 } else {
                     info(
                         window,
-                        "Telio güncellemesi",
-                        "Güncelleme başlatılamadı. Yeniden denetleyebilirsin.",
+                        t("Telio güncellemesi", "Telio update"),
+                        t(
+                            "Güncelleme başlatılamadı. Yeniden denetleyebilirsin.",
+                            "The update couldn’t start. You can check again.",
+                        ),
                     );
                 }
             }
@@ -777,25 +795,47 @@ fn append_update_menu(menu: HMENU, widget: &Widget, settings: Settings) {
             return;
         }
         let (flags, action) = match widget.updates.state() {
-            ResultState::Checking => (MF_STRING | MF_GRAYED, w!("Güncelleme denetleniyor…")),
-            ResultState::Ready { .. } => (MF_STRING, w!("İndirilen güncellemeyi uygula…")),
-            _ => (MF_STRING, w!("Güncellemeleri denetle")),
+            ResultState::Checking => (
+                MF_STRING | MF_GRAYED,
+                t("Güncelleme denetleniyor…", "Checking for updates…"),
+            ),
+            ResultState::Ready { .. } => (
+                MF_STRING,
+                t(
+                    "İndirilen güncellemeyi uygula…",
+                    "Install downloaded update…",
+                ),
+            ),
+            _ => (MF_STRING, t("Güncellemeleri denetle", "Check for updates")),
         };
-        AppendMenuW(updates_menu, flags, MENU_CHECK_UPDATE, action);
+        AppendMenuW(
+            updates_menu,
+            flags,
+            MENU_CHECK_UPDATE,
+            wide(action).as_ptr(),
+        );
         AppendMenuW(
             updates_menu,
             MF_STRING,
             MENU_UPDATE_PHONE,
-            w!("Telefon güncellemesi…"),
+            wide(t("Telefon güncellemesi…", "Phone update…")).as_ptr(),
         );
         AppendMenuW(updates_menu, MF_SEPARATOR, 0, null());
         for (channel, id, label) in [
-            (Updates::Off, MENU_UPDATE_OFF, w!("Otomatik denetim kapalı")),
-            (Updates::Stable, MENU_UPDATE_STABLE, w!("Kararlı kanal")),
+            (
+                Updates::Off,
+                MENU_UPDATE_OFF,
+                t("Otomatik denetim kapalı", "Automatic checks off"),
+            ),
+            (
+                Updates::Stable,
+                MENU_UPDATE_STABLE,
+                t("Kararlı kanal", "Stable channel"),
+            ),
             (
                 Updates::Rolling,
                 MENU_UPDATE_ROLLING,
-                w!("Rolling / deneme kanalı"),
+                t("Rolling / deneme kanalı", "Rolling / preview channel"),
             ),
         ] {
             AppendMenuW(
@@ -807,14 +847,14 @@ fn append_update_menu(menu: HMENU, widget: &Widget, settings: Settings) {
                         MF_UNCHECKED
                     },
                 id,
-                label,
+                wide(label).as_ptr(),
             );
         }
         if AppendMenuW(
             menu,
             MF_POPUP,
             updates_menu as usize,
-            w!("GitHub güncellemeleri"),
+            wide(t("GitHub güncellemeleri", "GitHub updates")).as_ptr(),
         ) == 0
         {
             DestroyMenu(updates_menu);
@@ -839,7 +879,9 @@ fn sync(window: HWND, widget: &Widget) {
     let name = view
         .device
         .as_ref()
-        .map_or("Telefon seçilmedi", |device| device.name.as_str());
+        .map_or(t("Telefon seçilmedi", "No phone selected"), |device| {
+            device.name.as_str()
+        });
     if let Some(device) = &view.device
         && view.status == Status::Live
         && !widget.demo.get()
@@ -852,12 +894,16 @@ fn sync(window: HWND, widget: &Widget) {
     }
     let tip = match view.latest {
         Some(reading) => {
-            let battery = reading
-                .data
-                .battery
-                .map_or_else(|| "Pil —".to_owned(), |level| format!("%{level}"));
+            let battery = reading.data.battery.map_or_else(
+                || t("Pil —", "Battery —").to_owned(),
+                |level| format!("%{level}"),
+            );
             let status = if stale {
-                format!("Son ölçüm {}", reading_age(now, reading.at))
+                tf!(
+                    "Son ölçüm {}",
+                    "Last reading {}",
+                    reading_age(now, reading.at)
+                )
             } else {
                 power_label(Some(reading.data)).into()
             };
@@ -899,23 +945,31 @@ fn offer_phone_update(widget: &Widget) {
 
 fn phone_update_message(widget: &Widget) -> String {
     if widget.demo.get() {
-        return "Telefon güncellemesi için eşleştirilmiş telefonunu seç.".into();
+        return t(
+            "Telefon güncellemesi için eşleştirilmiş telefonunu seç.",
+            "Select your paired phone to update it.",
+        )
+        .into();
     }
     let current = widget.snapshot(Instant::now(), false);
     if current.apk_sending {
-        return "APK Bluetooth üzerinden telefona gönderiliyor.".into();
+        return t(
+            "APK Bluetooth üzerinden telefona gönderiliyor.",
+            "Sending the APK to your phone over Bluetooth.",
+        )
+        .into();
     }
     let phone = current.latest.and_then(|reading| reading.data.phone.update);
     if current.status == Status::Live && phone.is_none() {
-        return "Telefondaki bu sürüm güncelleme almayı desteklemiyor. Güncelleyiciyi içeren APK’yı bir kez elle kur.".into();
+        return t("Telefondaki bu sürüm güncelleme almayı desteklemiyor. Güncelleyiciyi içeren APK’yı bir kez elle kur.", "Install the first APK with phone updates manually to enable future updates.").into();
     }
     if current.status == Status::Live
         && let Some(phone) = phone
     {
         match phone.status {
-            PhoneUpdateStatus::Receiving => return "Telefon APK’yı alıyor.".into(),
-            PhoneUpdateStatus::Ready => return "APK telefonda hazır. Android’deki Telio bildiriminden Güncelle’ye basabilirsin.".into(),
-            PhoneUpdateStatus::Rejected => return "Telefon paketi kabul etmedi. Telio sürümünü kontrol edip birkaç saniye sonra tekrar dene.".into(),
+            PhoneUpdateStatus::Receiving => return t("Telefon APK’yı alıyor.", "The phone is receiving the APK.").into(),
+            PhoneUpdateStatus::Ready => return t("APK telefonda hazır. Android’deki Telio bildiriminden Güncelle’ye basabilirsin.", "The APK is ready on your phone. Tap Update in the Telio notification.").into(),
+            PhoneUpdateStatus::Rejected => return t("Telefon paketi kabul etmedi. Telio sürümünü kontrol edip birkaç saniye sonra tekrar dene.", "The phone rejected the package. Check your Telio version and try again in a few seconds.").into(),
             PhoneUpdateStatus::Idle => (),
         }
     }
@@ -923,17 +977,26 @@ fn phone_update_message(widget: &Widget) -> String {
         if current.status == Status::Live
             && phone.is_some_and(|phone| phone.installed >= package.version)
         {
-            return "Telefonda bu kanalın güncel APK’sı kurulu.".into();
+            return t(
+                "Telefonda bu kanalın güncel APK’sı kurulu.",
+                "The latest APK from this channel is already installed.",
+            )
+            .into();
         }
-        return format!(
+        return tf!(
             "{} APK’sı doğrulandı. Uyumlu ve eşleştirilmiş telefon bağlandığında aktarılacak.",
+            "APK {} is verified. It will be sent when a compatible paired phone connects.",
             package.tag
         );
     }
     if let Some(error) = widget.updates.phone_error() {
         return error;
     }
-    "Bu kanalda indirilebilir bir Android APK’sı bulunamadı.".into()
+    t(
+        "Bu kanalda indirilebilir bir Android APK’sı bulunamadı.",
+        "This channel has no Android APK to download.",
+    )
+    .into()
 }
 
 fn request_phone_update(window: HWND, widget: &Widget) {
@@ -942,7 +1005,7 @@ fn request_phone_update(window: HWND, widget: &Widget) {
     if widget.demo.get() || (view.status == Status::Live && phone.is_none()) {
         info(
             window,
-            "Telefon güncellemesi",
+            t("Telefon güncellemesi", "Phone update"),
             &phone_update_message(widget),
         );
         return;
@@ -963,7 +1026,7 @@ fn request_phone_update(window: HWND, widget: &Widget) {
         sync(window, widget);
         info(
             window,
-            "Telefon güncellemesi",
+            t("Telefon güncellemesi", "Phone update"),
             &phone_update_message(widget),
         );
     } else {
@@ -984,9 +1047,19 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
         }
         if tray_point.is_some() {
             if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
-                AppendMenuW(menu, MF_STRING, MENU_SHOW, w!("Widget’ı göster"));
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    MENU_SHOW,
+                    wide(t("Widget’ı göster", "Show widget")).as_ptr(),
+                );
             } else {
-                AppendMenuW(menu, MF_STRING, MENU_HIDE, w!("Tepsiye gizle"));
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    MENU_HIDE,
+                    wide(t("Tepsiye gizle", "Hide to tray")).as_ptr(),
+                );
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         }
@@ -995,7 +1068,7 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                 menu,
                 MF_STRING | MF_GRAYED,
                 0,
-                w!("Eşleştirilmiş cihaz yok"),
+                wide(t("Eşleştirilmiş cihaz yok", "No paired devices")).as_ptr(),
             );
         }
         for (index, device) in devices.iter().enumerate() {
@@ -1024,32 +1097,62 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
             );
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Bluetooth ayarları…"));
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SETTINGS,
+            wide(t("Bluetooth ayarları…", "Bluetooth settings…")).as_ptr(),
+        );
         if active.is_some() {
-            AppendMenuW(menu, MF_STRING, MENU_DISCONNECT, w!("Bağlantıyı kes"));
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_DISCONNECT,
+                wide(t("Bağlantıyı kes", "Disconnect")).as_ptr(),
+            );
         }
-        AppendMenuW(menu, MF_STRING, MENU_DIAGNOSTICS, w!("Bağlantı teşhisi…"));
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_DIAGNOSTICS,
+            wide(t("Bağlantı teşhisi…", "Connection diagnostics…")).as_ptr(),
+        );
         if settings.last_phone.is_some() {
-            AppendMenuW(menu, MF_STRING, MENU_FORGET, w!("Hatırlanan telefonu unut"));
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_FORGET,
+                wide(t("Hatırlanan telefonu unut", "Forget remembered phone")).as_ptr(),
+            );
         }
         let finder = view
             .latest
             .map_or(Finder::Disabled, |reading| reading.data.phone.finder);
         if view.status == Status::Live && finder == Finder::Ringing {
-            AppendMenuW(menu, MF_STRING, MENU_SILENCE, w!("Bulma sesini durdur"));
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_SILENCE,
+                wide(t("Bulma sesini durdur", "Yes, found it")).as_ptr(),
+            );
         } else {
             let flags = if view.status == Status::Live && finder == Finder::Ready {
                 MF_STRING
             } else {
                 MF_STRING | MF_GRAYED
             };
-            AppendMenuW(menu, flags, MENU_FIND, w!("Telefonu çaldır"));
+            AppendMenuW(
+                menu,
+                flags,
+                MENU_FIND,
+                wide(t("Telefonu çaldır", "Ring phone")).as_ptr(),
+            );
         }
         AppendMenuW(
             menu,
             MF_STRING,
             MENU_ACCESSORIES,
-            w!("Bluetooth aksesuarları…"),
+            wide(t("Bluetooth aksesuarları…", "Bluetooth accessories…")).as_ptr(),
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         let pin = if settings.pinned {
@@ -1057,13 +1160,23 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
         } else {
             MF_UNCHECKED
         };
-        AppendMenuW(menu, MF_STRING | pin, MENU_PIN, w!("Her zaman üstte"));
+        AppendMenuW(
+            menu,
+            MF_STRING | pin,
+            MENU_PIN,
+            wide(t("Her zaman üstte", "Always on top")).as_ptr(),
+        );
         let layout = if settings.mini {
             MF_CHECKED
         } else {
             MF_UNCHECKED
         };
-        AppendMenuW(menu, MF_STRING | layout, MENU_LAYOUT, w!("Mini mod\tF3"));
+        AppendMenuW(
+            menu,
+            MF_STRING | layout,
+            MENU_LAYOUT,
+            wide(t("Mini mod\tF3", "Compact mode\tF3")).as_ptr(),
+        );
         let mini_menu = CreatePopupMenu();
         if !mini_menu.is_null() {
             for (index, line) in MiniLine::ALL.into_iter().enumerate() {
@@ -1079,36 +1192,46 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                     wide(line.label()).as_ptr(),
                 );
             }
-            if AppendMenuW(menu, MF_POPUP, mini_menu as usize, w!("Mini modda göster")) == 0 {
+            if AppendMenuW(
+                menu,
+                MF_POPUP,
+                mini_menu as usize,
+                wide(t("Mini modda göster", "Show in compact mode")).as_ptr(),
+            ) == 0
+            {
                 DestroyMenu(mini_menu);
             }
         }
         let limit = settings
             .limit
-            .map_or_else(|| "Kapalı".into(), |level| format!("%{level}"));
+            .map_or_else(|| t("Kapalı", "Off").into(), |level| format!("%{level}"));
         let target = settings
             .target
-            .map_or_else(|| "Kapalı".into(), |level| format!("%{level}"));
+            .map_or_else(|| t("Kapalı", "Off").into(), |level| format!("%{level}"));
         let key = settings
             .shortcut
-            .map_or_else(|| "Kapalı".into(), Shortcut::label);
+            .map_or_else(|| t("Kapalı", "Off").into(), Shortcut::label);
         AppendMenuW(
             menu,
             MF_STRING,
             MENU_CUSTOM_LIMIT,
-            wide(&format!("Düşük pil uyarısı ({limit})…")).as_ptr(),
+            wide(&tf!(
+                "Düşük pil uyarısı ({limit})…",
+                "Low battery alert ({limit})…"
+            ))
+            .as_ptr(),
         );
         AppendMenuW(
             menu,
             MF_STRING,
             MENU_TARGET,
-            wide(&format!("Şarj hedefi ({target})…")).as_ptr(),
+            wide(&tf!("Şarj hedefi ({target})…", "Charge target ({target})…")).as_ptr(),
         );
         AppendMenuW(
             menu,
             MF_STRING,
             MENU_SHORTCUT,
-            wide(&format!("Global kısayol ({key})…")).as_ptr(),
+            wide(&tf!("Global kısayol ({key})…", "Global shortcut ({key})…")).as_ptr(),
         );
         AppendMenuW(
             menu,
@@ -1119,13 +1242,48 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                     MF_UNCHECKED
                 },
             MENU_FULLSCREEN,
-            w!("Tam ekranda gizle"),
+            wide(t("Tam ekranda gizle", "Hide in full screen")).as_ptr(),
         );
         append_update_menu(menu, widget, settings);
-        if tray_point.is_none() && widget.tray.registered() {
-            AppendMenuW(menu, MF_STRING, MENU_HIDE, w!("Tepsiye gizle"));
+        let languages = CreatePopupMenu();
+        if !languages.is_null() {
+            for (index, language) in Language::ALL.into_iter().enumerate() {
+                let checked = if language == settings.language {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+                AppendMenuW(
+                    languages,
+                    MF_STRING | checked,
+                    MENU_LANGUAGE_BASE + index,
+                    wide(language.label()).as_ptr(),
+                );
+            }
+            if AppendMenuW(
+                menu,
+                MF_POPUP | MF_STRING,
+                languages as usize,
+                wide(t("Dil", "Language")).as_ptr(),
+            ) == 0
+            {
+                DestroyMenu(languages);
+            }
         }
-        AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Telio’dan çık"));
+        if tray_point.is_none() && widget.tray.registered() {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_HIDE,
+                wide(t("Tepsiye gizle", "Hide to tray")).as_ptr(),
+            );
+        }
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_EXIT,
+            wide(t("Telio’dan çık", "Exit Telio")).as_ptr(),
+        );
         let point = if let Some(point) = tray_point {
             point
         } else {
@@ -1184,9 +1342,9 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                 if let Some(value) = choose_percent(
                     window,
                     if low {
-                        "Düşük pil uyarısı"
+                        t("Düşük pil uyarısı", "Low battery alert")
                     } else {
-                        "Şarj hedefi"
+                        t("Şarj hedefi", "Charge target")
                     },
                     current,
                     if low { 99 } else { 100 },
@@ -1206,8 +1364,11 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                 let current = settings.shortcut.map_or_else(String::new, Shortcut::label);
                 if let Some(value) = input::ask(
                     window,
-                    "Global kısayol",
-                    "Örnek: Ctrl+Alt+T · boş bırakmak kapatır",
+                    t("Global kısayol", "Global shortcut"),
+                    t(
+                        "Örnek: Ctrl+Alt+T · boş bırakmak kapatır",
+                        "Example: Ctrl+Alt+T · leave blank to turn off",
+                    ),
                     &current,
                 ) {
                     let mut settings = widget.settings.get();
@@ -1223,13 +1384,19 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                         }
                         Some(_) => info(
                             window,
-                            "Global kısayol",
-                            "Bu kısayol Windows veya başka bir uygulama tarafından kullanılıyor.",
+                            t("Global kısayol", "Global shortcut"),
+                            t(
+                                "Bu kısayol Windows veya başka bir uygulama tarafından kullanılıyor.",
+                                "Windows or another app is using this shortcut.",
+                            ),
                         ),
                         None => info(
                             window,
-                            "Global kısayol",
-                            "Ctrl, Alt veya Win ile bir harf, rakam veya F tuşu gir.",
+                            t("Global kısayol", "Global shortcut"),
+                            t(
+                                "Ctrl, Alt veya Win ile bir harf, rakam veya F tuşu gir.",
+                                "Enter Ctrl, Alt or Win plus a letter, number or F key.",
+                            ),
                         ),
                     }
                 }
@@ -1253,7 +1420,11 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
             MENU_SILENCE => {
                 widget.connection.find(FindCommand::Stop);
             }
-            MENU_DIAGNOSTICS => info(window, "Bluetooth bağlantısı", &diagnostic(widget, &view)),
+            MENU_DIAGNOSTICS => info(
+                window,
+                t("Bluetooth bağlantısı", "Bluetooth connection"),
+                &diagnostic(widget, &view),
+            ),
             MENU_ACCESSORIES => {
                 let lines = widget
                     .snapshot(Instant::now(), false)
@@ -1270,7 +1441,7 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                                     "{} · {}",
                                     entry.name(),
                                     entry.level.map_or_else(
-                                        || "Pil bilgisi yok".into(),
+                                        || t("Pil bilgisi yok", "No battery reading").into(),
                                         |level| format!("%{level}")
                                     )
                                 )
@@ -1281,15 +1452,24 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                     .unwrap_or_default();
                 info(
                     window,
-                    "Bluetooth aksesuarları",
+                    t("Bluetooth aksesuarları", "Bluetooth accessories"),
                     if lines.is_empty() {
-                        "Telefon bağlı bir aksesuar bildirmedi."
+                        t(
+                            "Telefon bağlı bir aksesuar bildirmedi.",
+                            "The phone reported no connected accessories.",
+                        )
                     } else {
                         &lines
                     },
                 );
             }
             MENU_UPDATE_PHONE => request_phone_update(window, widget),
+            id if (MENU_LANGUAGE_BASE..MENU_LANGUAGE_BASE + Language::ALL.len()).contains(&id) => {
+                let mut settings = widget.settings.get();
+                settings.language = Language::ALL[id - MENU_LANGUAGE_BASE];
+                settings.language.apply();
+                widget.save(settings);
+            }
             MENU_CHECK_UPDATE => {
                 if matches!(widget.updates.state(), ResultState::Ready { .. }) {
                     update_prompt(window, widget);
@@ -1329,7 +1509,10 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
 
 fn choose_percent(window: HWND, title: &str, current: Option<u8>, max: u8) -> Option<Option<u8>> {
     let mut value = current.map_or_else(String::new, |v| v.to_string());
-    let label = format!("Yüzde (1–{max}) · boş bırakmak kapatır");
+    let label = tf!(
+        "Yüzde (1–{max}) · boş bırakmak kapatır",
+        "Percent (1–{max}) · leave blank to turn off"
+    );
     loop {
         value = input::ask(window, title, &label, &value)?;
         if value.trim().is_empty() {
@@ -1343,7 +1526,10 @@ fn choose_percent(window: HWND, title: &str, current: Option<u8>, max: u8) -> Op
         info(
             window,
             title,
-            &format!("1 ile {max} arasında bir tam sayı gir."),
+            &tf!(
+                "1 ile {max} arasında bir tam sayı gir.",
+                "Enter a whole number from 1 to {max}."
+            ),
         );
     }
 }
@@ -1361,28 +1547,45 @@ fn info(window: HWND, title: &str, message: &str) {
 
 fn diagnostic(widget: &Widget, view: &Snapshot) -> String {
     let phase = match (view.status, view.failure) {
-        (Status::Idle, _) if widget.missing_phone.get() => {
-            "Hatırlanan telefon Windows’un eşleştirilmiş listesinde yok."
-        }
-        (Status::Idle, _) => {
-            "Henüz telefon seçilmedi. Windows Bluetooth ayarlarından eşleştir, ardından Telio menüsünden seç."
-        }
-        (Status::Live, _) => "Eşleştirme ve Bluetooth bağlantısı tamam. Android’den veri geliyor.",
-        (Status::Waiting, _) | (_, Some(Failure::Data)) => {
-            "Bluetooth bağlantısı kuruldu. Android’den geçerli Telio verisi bekleniyor."
-        }
-        (_, Some(Failure::Adapter(_))) => {
-            "Windows Bluetooth altyapısı başlatılamadı. Adaptörü kontrol et."
-        }
-        (_, Some(Failure::Connection(_))) => {
-            "Telefon eşleşmiş. Bluetooth bağlantısı kurulamadı. Telefonda Telio paylaşımının açık olduğunu kontrol et."
-        }
-        (_, Some(Failure::Disconnected)) => "Bluetooth bağlantısı kesildi. Telio yeniden deniyor.",
-        _ => "Telefon eşleşmiş. Bluetooth bağlantısı kuruluyor.",
+        (Status::Idle, _) if widget.missing_phone.get() => t(
+            "Hatırlanan telefon Windows’un eşleştirilmiş listesinde yok.",
+            "The remembered phone is missing from the Windows paired devices list.",
+        ),
+        (Status::Idle, _) => t(
+            "Henüz telefon seçilmedi. Windows Bluetooth ayarlarından eşleştir, ardından Telio menüsünden seç.",
+            "Pair your phone in Windows Bluetooth settings, then select it in Telio.",
+        ),
+        (Status::Live, _) => t(
+            "Eşleştirme ve Bluetooth bağlantısı tamam. Android’den veri geliyor.",
+            "The phone is paired and connected. Telio is receiving Android readings.",
+        ),
+        (Status::Waiting, _) | (_, Some(Failure::Data)) => t(
+            "Bluetooth bağlantısı kuruldu. Android’den geçerli Telio verisi bekleniyor.",
+            "Bluetooth connected. Waiting for Telio readings from Android.",
+        ),
+        (_, Some(Failure::Adapter(_))) => t(
+            "Windows Bluetooth altyapısı başlatılamadı. Adaptörü kontrol et.",
+            "Windows Bluetooth couldn’t start. Check the adapter.",
+        ),
+        (_, Some(Failure::Connection(_))) => t(
+            "Telefon eşleşmiş. Bluetooth bağlantısı kurulamadı. Telefonda Telio paylaşımının açık olduğunu kontrol et.",
+            "The phone is paired. Check that sharing is turned on in Telio on your phone.",
+        ),
+        (_, Some(Failure::Disconnected)) => t(
+            "Bluetooth bağlantısı kesildi. Telio yeniden deniyor.",
+            "Bluetooth disconnected. Telio is trying again.",
+        ),
+        _ => t(
+            "Telefon eşleşmiş. Bluetooth bağlantısı kuruluyor.",
+            "The phone is paired. Connecting over Bluetooth.",
+        ),
     };
     match view.failure {
         Some(Failure::Adapter(Some(code)) | Failure::Connection(Some(code))) => {
-            format!("{phase}\n\nWindows hata kodu: {code}")
+            tf!(
+                "{phase}\n\nWindows hata kodu: {code}",
+                "{phase}\n\nWindows error code: {code}"
+            )
         }
         _ => phase.into(),
     }
@@ -1390,30 +1593,30 @@ fn diagnostic(widget: &Widget, view: &Snapshot) -> String {
 
 fn status_label(status: Status) -> &'static str {
     match status {
-        Status::Idle => "Çevrimdışı",
-        Status::Connecting => "Bağlanıyor",
-        Status::Waiting => "Veri bekleniyor",
-        Status::Live => "Bağlı",
-        Status::Retrying => "Yeniden deniyor",
+        Status::Idle => t("Çevrimdışı", "Offline"),
+        Status::Connecting => t("Bağlanıyor", "Connecting"),
+        Status::Waiting => t("Veri bekleniyor", "Waiting for readings"),
+        Status::Live => t("Bağlı", "Connected"),
+        Status::Retrying => t("Yeniden deniyor", "Retrying"),
     }
 }
 
 fn power_label(data: Option<Telemetry>) -> &'static str {
     match data.and_then(|reading| reading.power) {
-        Some(Power::Unplugged) => "Pille çalışıyor",
-        Some(Power::Charging) => "Şarj oluyor",
-        Some(Power::Full) => "Pil dolu",
-        Some(Power::Plugged) => "Güce bağlı",
-        None => "Pil bilgisi bekleniyor",
+        Some(Power::Unplugged) => t("Pille çalışıyor", "On battery"),
+        Some(Power::Charging) => t("Şarj oluyor", "Charging"),
+        Some(Power::Full) => t("Pil dolu", "Fully charged"),
+        Some(Power::Plugged) => t("Güce bağlı", "Plugged in"),
+        None => t("Pil bilgisi bekleniyor", "Waiting for battery status"),
     }
 }
 
 fn reading_age(now: Instant, at: Instant) -> String {
     match now.duration_since(at).as_secs() {
-        0..=5 => "az önce".to_owned(),
-        seconds @ 6..=59 => format!("{seconds} sn önce"),
-        seconds @ 60..=3599 => format!("{} dk önce", seconds / 60),
-        seconds => format!("{} sa önce", seconds / 3600),
+        0..=5 => t("az önce", "just now").to_owned(),
+        seconds @ 6..=59 => tf!("{seconds} sn önce", "{seconds}s ago"),
+        seconds @ 60..=3599 => tf!("{} dk önce", "{}m ago", seconds / 60),
+        seconds => tf!("{} sa önce", "{}h ago", seconds / 3600),
     }
 }
 

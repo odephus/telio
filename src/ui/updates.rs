@@ -1,3 +1,4 @@
+use super::language::{is_english, t};
 use super::settings::Updates;
 use crate::phone_update::PhonePackage;
 use std::os::windows::process::CommandExt;
@@ -95,8 +96,13 @@ impl Updater {
             })
             .is_err()
         {
-            self.0.lock().unwrap().windows =
-                ResultState::Failed("Güncelleme kontrolü başlatılamadı.".into());
+            self.0.lock().unwrap().windows = ResultState::Failed(
+                t(
+                    "Güncelleme kontrolü başlatılamadı.",
+                    "Couldn’t start checking for updates.",
+                )
+                .into(),
+            );
         }
     }
 
@@ -151,6 +157,7 @@ fn powershell(script: &str) -> Command {
 fn check(channel: Updates) -> UpdateCheck {
     let result = powershell(include_str!("../../scripts/check-release.ps1"))
         .env("TELIO_CURRENT_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("TELIO_UI_LANGUAGE", if is_english() { "en" } else { "tr" })
         .env("TELIO_CHECK_ANDROID", "1")
         .env(
             "TELIO_UPDATE_CHANNEL",
@@ -162,7 +169,13 @@ fn check(channel: Updates) -> UpdateCheck {
         )
         .output();
     let Ok(result) = result else {
-        return parse_result("", Some("Windows PowerShell çalıştırılamadı."));
+        return parse_result(
+            "",
+            Some(t(
+                "Windows PowerShell çalıştırılamadı.",
+                "Couldn’t start Windows PowerShell.",
+            )),
+        );
     };
     if !result.status.success() {
         return parse_result("", Some(&String::from_utf8_lossy(&result.stderr)));
@@ -178,7 +191,10 @@ fn update_fields(line: &str) -> (Option<&str>, Option<&str>, Option<&str>, Optio
 fn parse_result(output: &str, error: Option<&str>) -> UpdateCheck {
     let bounded = |message: &str| message.trim().chars().take(300).collect::<String>();
     let mut result = UpdateCheck {
-        windows: ResultState::Failed(bounded(error.unwrap_or("GitHub sürüm yanıtı okunamadı."))),
+        windows: ResultState::Failed(bounded(error.unwrap_or(t(
+            "GitHub sürüm yanıtı okunamadı.",
+            "Couldn’t read the GitHub release response.",
+        )))),
         phone: None,
         phone_error: error.map(bounded),
         manual: false,
@@ -225,6 +241,12 @@ fn parse_windows(line: &str) -> ResultState {
                 hash: hash.into(),
             }
         }
-        _ => ResultState::Failed("GitHub sürüm yanıtı okunamadı.".into()),
+        _ => ResultState::Failed(
+            t(
+                "GitHub sürüm yanıtı okunamadı.",
+                "Couldn’t read the GitHub release response.",
+            )
+            .into(),
+        ),
     }
 }

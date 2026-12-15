@@ -1,3 +1,4 @@
+use super::language::{is_english, t, tf};
 use super::settings::MiniLine;
 use super::{Action, Widget, power_label, reading_age, scale, status_label, wide};
 use crate::battery::{Event, HISTORY_WINDOW, Sample};
@@ -96,8 +97,8 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
                 let prefix = if demo { "Demo" } else { mini_power(data) };
                 format!("{prefix} · {}", mini_detail(settings.mini_line, data))
             }
-            (_, Some(age)) => format!("Son ölçüm {age}"),
-            (Status::Idle, None) => "Telefon seçilmedi".into(),
+            (_, Some(age)) => tf!("Son ölçüm {age}", "Last reading {age}"),
+            (Status::Idle, None) => t("Telefon seçilmedi", "No phone selected").into(),
             _ => badge.into(),
         };
         draw_mini(canvas, widget, level, battery_color, indicator, &text);
@@ -107,19 +108,33 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
     let phone = view
         .device
         .as_ref()
-        .map_or("Telefon seçilmedi", |device| device.name.as_str());
+        .map_or(t("Telefon seçilmedi", "No phone selected"), |device| {
+            device.name.as_str()
+        });
     let footer = if demo {
-        "Örnek telefon verileri".into()
+        t("Örnek telefon verileri", "Sample phone data").into()
     } else if let Some(age) = age {
-        format!("Son ölçüm {age}")
+        tf!("Son ölçüm {age}", "Last reading {age}")
     } else {
         match status {
-            Status::Idle if widget.missing_phone.get() => "Hatırlanan telefon eşleşmiş görünmüyor.",
-            Status::Idle => "Eşleştirilmiş telefonunu seç.",
-            Status::Connecting => "Bluetooth bağlantısı kuruluyor…",
-            Status::Waiting => "Telefon verileri bekleniyor…",
-            Status::Retrying => "Ayrıntı için bağlantı teşhisini aç.",
-            Status::Live => "Bluetooth üzerinden güncel",
+            Status::Idle if widget.missing_phone.get() => t(
+                "Hatırlanan telefon eşleşmiş görünmüyor.",
+                "Pair your remembered phone again.",
+            ),
+            Status::Idle => t("Eşleştirilmiş telefonunu seç.", "Choose your paired phone."),
+            Status::Connecting => t(
+                "Bluetooth bağlantısı kuruluyor…",
+                "Connecting over Bluetooth…",
+            ),
+            Status::Waiting => t(
+                "Telefon verileri bekleniyor…",
+                "Waiting for phone readings…",
+            ),
+            Status::Retrying => t(
+                "Ayrıntı için bağlantı teşhisini aç.",
+                "Open diagnostics for details.",
+            ),
+            Status::Live => t("Bluetooth üzerinden güncel", "Up to date over Bluetooth"),
         }
         .into()
     };
@@ -132,7 +147,7 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
     canvas.round([20, 72, 360, 189], 15, BATTERY, Some(EDGE));
     canvas.text(
         [35, 84, 155, 104],
-        "Pil durumu",
+        t("Pil durumu", "Battery status"),
         Font::Strong,
         TEXT,
         DT_LEFT,
@@ -158,9 +173,9 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
     canvas.text([36, 152, 246, 174], &charging, Font::Small, MUTED, DT_LEFT);
     if let Some(reading) = data {
         let saving = if reading.saver {
-            "Pil tasarrufu açık"
+            t("Pil tasarrufu açık", "Battery saver on")
         } else {
-            "Pil tasarrufu kapalı"
+            t("Pil tasarrufu kapalı", "Battery saver off")
         };
         canvas.text(
             [36, 171, 246, 185],
@@ -173,8 +188,14 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
     let temperature = data
         .and_then(|reading| reading.details.temperature)
         .map_or_else(
-            || "Pil sıcaklığı —".to_owned(),
-            |value| format!("Pil sıcaklığı  {:.1} °C", f32::from(value) / 10.0).replace('.', ","),
+            || t("Pil sıcaklığı —", "Battery temp. —").to_owned(),
+            |value| {
+                format!(
+                    "{}  {}",
+                    t("Pil sıcaklığı", "Battery temp."),
+                    temperature_text(value)
+                )
+            },
         );
     canvas.text(
         [206, 152, 342, 174],
@@ -194,7 +215,7 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
 
     canvas.text(
         [20, 201, 180, 226],
-        "Ses durumu",
+        t("Ses durumu", "Sound status"),
         Font::Strong,
         TEXT,
         DT_LEFT,
@@ -209,10 +230,15 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
     );
 
     let volumes = data.map_or([None; 4], |value| value.volumes);
-    for (index, (label, level)) in ["Medya", "Zil", "Bildirim", "Alarm"]
-        .into_iter()
-        .zip(volumes)
-        .enumerate()
+    for (index, (label, level)) in [
+        t("Medya", "Media"),
+        t("Zil", "Ringtone"),
+        t("Bildirim", "Notifications"),
+        t("Alarm", "Alarm"),
+    ]
+    .into_iter()
+    .zip(volumes)
+    .enumerate()
     {
         let x = [20, 195][index % 2];
         let y = [234, 297][index / 2];
@@ -238,9 +264,9 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
         }
     }
     let dnd = match data.and_then(|value| value.dnd) {
-        Some(true) => "Rahatsız Etmeyin açık",
-        Some(false) => "Rahatsız Etmeyin kapalı",
-        None => "Rahatsız Etmeyin · —",
+        Some(true) => t("Rahatsız Etmeyin açık", "Do Not Disturb on"),
+        Some(false) => t("Rahatsız Etmeyin kapalı", "Do Not Disturb off"),
+        None => t("Rahatsız Etmeyin · —", "Do Not Disturb · —"),
     };
     canvas.text([21, 353, 360, 376], dnd, Font::Small, MUTED, DT_LEFT);
     draw_phone(
@@ -252,23 +278,25 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
     if let Some(summary) = view.summary {
         let minutes = summary.elapsed.as_secs() / 60;
         let duration = if minutes < 1 {
-            "<1 dk".into()
+            t("<1 dk", "<1 min").into()
         } else if minutes < 60 {
-            format!("{minutes} dk")
+            tf!("{minutes} dk", "{minutes} min")
         } else {
-            format!("{} sa {} dk", minutes / 60, minutes % 60)
+            tf!("{} sa {} dk", "{} hr {} min", minutes / 60, minutes % 60)
         };
         let qualifier = if summary.partial {
-            "gözlenen"
+            t("gözlenen", "observed")
         } else {
-            "şarj"
+            t("şarj", "charge")
         };
         canvas.text([35, 562, 213, 581], &footer, Font::Small, MUTED, DT_LEFT);
         canvas.text(
             [35, 580, 218, 599],
-            &format!(
+            &tf!(
                 "{duration} {qualifier} · %{} → %{}",
-                summary.start, summary.end
+                "{duration} {qualifier} · {}% → {}%",
+                summary.start,
+                summary.end
             ),
             Font::Small,
             MINT,
@@ -287,9 +315,9 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
     canvas.text(
         [237, 560, 337, 596],
         if view.device.is_some() && !demo {
-            "Cihazlar"
+            t("Cihazlar", "Devices")
         } else {
-            "Telefon seç"
+            t("Telefon seç", "Pick phone")
         },
         Font::Strong,
         INK,
@@ -302,7 +330,7 @@ fn draw_phone(canvas: &Canvas, phone: PhoneInfo) {
     canvas.round([20, 380, 360, 455], 12, SURFACE, Some(EDGE));
     canvas.text(
         [33, 386, 207, 405],
-        "Telefon durumu",
+        t("Telefon durumu", "Phone status"),
         Font::Strong,
         TEXT,
         DT_LEFT,
@@ -331,9 +359,12 @@ fn draw_phone(canvas: &Canvas, phone: PhoneInfo) {
         .join("  ·  ");
     let row = if items.is_empty() {
         if phone.headphones {
-            "Bluetooth ses cihazı bağlı"
+            t(
+                "Bluetooth ses cihazı bağlı",
+                "Bluetooth audio device connected",
+            )
         } else {
-            "Bluetooth aksesuarı · —"
+            t("Bluetooth aksesuarı · —", "Bluetooth accessories · —")
         }
     } else {
         &items
@@ -343,31 +374,31 @@ fn draw_phone(canvas: &Canvas, phone: PhoneInfo) {
 
 fn screen_label(phone: PhoneInfo) -> &'static str {
     match phone.screen {
-        Some(true) => "Ekran açık",
-        Some(false) => "Ekran kapalı",
-        None => "Ekran · —",
+        Some(true) => t("Ekran açık", "Screen on"),
+        Some(false) => t("Ekran kapalı", "Screen off"),
+        None => t("Ekran · —", "Screen · —"),
     }
 }
 
 fn network_label(phone: PhoneInfo) -> &'static str {
     match phone.network {
-        1 => "Ağ kapalı",
+        1 => t("Ağ kapalı", "Network off"),
         2 => "Wi-Fi",
-        3 => "Mobil veri",
+        3 => t("Mobil veri", "Mobile data"),
         4 => "Ethernet",
-        5 => "Diğer ağ",
-        _ => "Ağ · —",
+        5 => t("Diğer ağ", "Other network"),
+        _ => t("Ağ · —", "Network · —"),
     }
 }
 
 fn route_label(phone: PhoneInfo) -> &'static str {
     match phone.route {
-        1 => "Hoparlör",
-        2 => "Bluetooth ses",
-        3 => "Kablolu ses",
-        4 => "Diğer ses çıkışı",
-        _ if phone.headphones => "Bluetooth bağlı",
-        _ => "Ses çıkışı · —",
+        1 => t("Hoparlör", "Speaker"),
+        2 => t("Bluetooth ses", "Bluetooth audio"),
+        3 => t("Kablolu ses", "Wired audio"),
+        4 => t("Diğer ses çıkışı", "Other audio output"),
+        _ if phone.headphones => t("Bluetooth bağlı", "Bluetooth connected"),
+        _ => t("Ses çıkışı · —", "Audio output · —"),
     }
 }
 
@@ -378,15 +409,15 @@ fn mini_detail(line: MiniLine, data: Option<Telemetry>) -> String {
         MiniLine::Temperature => data
             .and_then(|value| value.details.temperature)
             .map_or_else(
-                || "Sıcaklık · —".into(),
-                |temp| format!("{:.1} °C", f32::from(temp) / 10.0).replace('.', ","),
+                || t("Sıcaklık · —", "Temperature · —").into(),
+                temperature_text,
             ),
         MiniLine::Source => data
             .and_then(|value| value.details.source)
-            .map_or("Kaynak · —", |source| match source {
-                Source::Battery => "Pil",
-                Source::External => "Harici güç",
-                other => source_label(other).unwrap_or("Kaynak · —"),
+            .map_or(t("Kaynak · —", "Source · —"), |source| match source {
+                Source::Battery => t("Pil", "Battery"),
+                Source::External => t("Harici güç", "External power"),
+                other => source_label(other).unwrap_or(t("Kaynak · —", "Source · —")),
             })
             .into(),
         MiniLine::Screen => screen_label(phone).into(),
@@ -441,16 +472,19 @@ fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant, cursor: Option<
     canvas.round([20, 463, 360, 548], 12, SURFACE, Some(EDGE));
     canvas.text(
         [33, 470, 146, 493],
-        "Son 1 saat",
+        t("Son 1 saat", "Last hour"),
         Font::Strong,
         TEXT,
         DT_LEFT,
     );
     let [first, .., last] = graph else {
         let message = if graph.is_empty() {
-            "Ölçümler geldikçe grafik oluşur."
+            t(
+                "Ölçümler geldikçe grafik oluşur.",
+                "The graph fills in as readings arrive.",
+            )
         } else {
-            "İlk pil ölçümü alındı."
+            t("İlk pil ölçümü alındı.", "First battery reading received.")
         };
         canvas.text([33, 501, 346, 533], message, Font::Small, MUTED, DT_LEFT);
         return;
@@ -458,14 +492,17 @@ fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant, cursor: Option<
     let change = i16::from(last.level) - i16::from(first.level);
     let seconds = last.at.duration_since(first.at).as_secs();
     let duration = if seconds < 60 {
-        format!("{seconds} sn")
+        tf!("{seconds} sn", "{seconds}s")
     } else {
-        format!("{} dk", seconds / 60)
+        tf!("{} dk", "{} min", seconds / 60)
     };
     let summary = if change == 0 {
-        format!("Sabit · {duration}")
+        tf!("Sabit · {duration}", "Steady · {duration}")
     } else {
-        format!("{change:+} puan · {duration}")
+        tf!(
+            "{change:+} puan · {duration}",
+            "{change:+} points · {duration}"
+        )
     };
     canvas.text(
         [151, 470, 347, 493],
@@ -517,27 +554,34 @@ fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant, cursor: Option<
     }
     canvas.text(
         [34, 531, 120, 546],
-        "60 dk önce",
+        t("60 dk önce", "60 min ago"),
         Font::Small,
         MUTED,
         DT_LEFT,
     );
-    canvas.text([260, 531, 345, 546], "Şimdi", Font::Small, MUTED, DT_RIGHT);
+    canvas.text(
+        [260, 531, 345, 546],
+        t("Şimdi", "Now"),
+        Font::Small,
+        MUTED,
+        DT_RIGHT,
+    );
     if let Some((sample, x, y)) = nearest {
         canvas.line(&[(x, 497), (x, 532)], BLUE);
         canvas.round([x - 3, y - 3, x + 3, y + 3], 6, TEXT, None);
         let label = match sample.event {
-            Some(Event::Plugged) => " · Şarja takıldı",
-            Some(Event::Unplugged) => " · Şarjdan çıkarıldı",
-            Some(Event::Disconnected) => " · Bağlantı koptu",
+            Some(Event::Plugged) => t(" · Şarja takıldı", " · Plugged in"),
+            Some(Event::Unplugged) => t(" · Şarjdan çıkarıldı", " · Unplugged"),
+            Some(Event::Disconnected) => t(" · Bağlantı koptu", " · Disconnected"),
             None => "",
         };
         let left = (x - 82).clamp(28, 158);
         canvas.round([left, 480, left + 192, 501], 7, BACK, Some(EDGE));
         canvas.text(
             [left + 7, 480, left + 185, 501],
-            &format!(
+            &tf!(
                 "{}  ·  %{}{label}",
+                "{}  ·  {}%{label}",
                 local_time(now, sample.at),
                 sample.level
             ),
@@ -584,9 +628,9 @@ fn draw_segment(canvas: &Canvas, path: &[(i32, i32)]) {
 
 fn ringer_label(data: Option<Telemetry>) -> &'static str {
     match data.and_then(|value| value.ringer) {
-        Some(Ringer::Silent) => "Sessiz",
-        Some(Ringer::Vibrate) => "Titreşim",
-        Some(Ringer::Audible) => "Sesli",
+        Some(Ringer::Silent) => t("Sessiz", "Silent"),
+        Some(Ringer::Vibrate) => t("Titreşim", "Vibrate"),
+        Some(Ringer::Audible) => t("Sesli", "Ring"),
         None => "—",
     }
 }
@@ -594,24 +638,24 @@ fn ringer_label(data: Option<Telemetry>) -> &'static str {
 fn source_label(source: Source) -> Option<&'static str> {
     match source {
         Source::Battery | Source::External => None,
-        Source::Mains => Some("Adaptör"),
+        Source::Mains => Some(t("Adaptör", "Adapter")),
         Source::Usb => Some("USB"),
-        Source::Wireless => Some("Kablosuz"),
-        Source::Dock => Some("İstasyon"),
+        Source::Wireless => Some(t("Kablosuz", "Wireless")),
+        Source::Dock => Some(t("İstasyon", "Dock")),
     }
 }
 
 fn mini_power(data: Option<Telemetry>) -> &'static str {
     if let Some(data) = data {
         match data.power {
-            Some(Power::Unplugged) => "Pilde",
-            Some(Power::Charging) => "Şarjda",
-            Some(Power::Full) => "Pil dolu",
-            Some(Power::Plugged) => "Güce bağlı",
-            None => "Bağlı",
+            Some(Power::Unplugged) => t("Pilde", "On battery"),
+            Some(Power::Charging) => t("Şarjda", "Charging"),
+            Some(Power::Full) => t("Pil dolu", "Fully charged"),
+            Some(Power::Plugged) => t("Güce bağlı", "Plugged in"),
+            None => t("Bağlı", "Connected"),
         }
     } else {
-        "Bekliyor"
+        t("Bekliyor", "Waiting")
     }
 }
 
@@ -654,6 +698,15 @@ fn draw_controls(canvas: &Canvas, widget: &Widget) {
 
 fn percent(value: Option<u8>) -> String {
     value.map_or_else(|| "—".to_owned(), |level| format!("{level}%"))
+}
+
+fn temperature_text(tenths: i16) -> String {
+    let text = format!("{:.1} °C", f32::from(tenths) / 10.0);
+    if is_english() {
+        text
+    } else {
+        text.replace('.', ",")
+    }
 }
 
 struct Canvas {

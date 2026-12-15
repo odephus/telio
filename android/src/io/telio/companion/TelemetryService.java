@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothServerSocket;
 import android.bluetooth.BluetoothSocket;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -29,26 +30,29 @@ public final class TelemetryService extends Service {
     static final String COMPUTER = "computer";
     private static final UUID SERVICE = UUID.fromString("a1d02418-4fbd-4298-a205-2a9cba567b4a");
     private static final String STOP = "io.telio.companion.STOP";
+    private static final String FOUND = "io.telio.companion.FOUND";
     private static final String CHANNEL = "telio-bluetooth";
     private static final int NOTIFICATION = 1;
-    private static final State IDLE = new State(false, "Paylaşım kapalı");
+    private static final State IDLE = new State(false, R.string.sharing_off);
 
     // The service and activity share a process. State and the visible listener live on its main thread.
     static State state = IDLE;
     static Runnable onStateChanged;
-    private static FindTone activeFinder;
+    private static TelemetryService active;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Session session;
-    private final FindTone finder = new FindTone(this);
+    private final FindTone finder = new FindTone(this, () -> main.post(this::refreshNotification));
 
-    static void stopFinder() { if (activeFinder != null) activeFinder.stop(); }
+    static void stopFinder() { if (active != null) active.finder.stop(); }
+    static boolean isFinding() { return active != null && active.finder.isPlaying(); }
+    static void refreshSharing() { if (active != null) active.refreshNotification(); }
 
     static final class State {
         final boolean running;
-        final String message;
+        final int message;
 
-        State(boolean running, String message) {
+        State(boolean running, int message) {
             this.running = running;
             this.message = message;
         }
@@ -71,6 +75,11 @@ public final class TelemetryService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (FOUND.equals(intent.getAction())) {
+            finder.stop();
+            if (session == null) stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         if (session != null) return START_NOT_STICKY;
 
         String approved = getSharedPreferences(PREFERENCES, MODE_PRIVATE).getString(COMPUTER, "");
@@ -78,31 +87,33 @@ public final class TelemetryService extends Service {
         try {
             if (bluetooth == null || !bluetooth.isEnabled() || !BluetoothAdapter.checkBluetoothAddress(approved)
                 || !bluetooth.getBondedDevices().contains(bluetooth.getRemoteDevice(approved))) {
-                fail("Bluetooth'u aç ve eşleştirilmiş bilgisayarı seç.");
+                fail(R.string.turn_on_and_select);
                 return START_NOT_STICKY;
             }
             startForeground(NOTIFICATION, notification());
-            activeFinder = finder;
+            active = this;
             session = new Session(bluetooth, approved);
-            publish(new State(true, "Bluetooth başlatılıyor…"));
+            publish(new State(true, R.string.bluetooth_starting));
             session.worker.start();
         } catch (SecurityException | IllegalStateException failure) {
-            fail("Paylaşım başlatılamadı. Bluetooth iznini kontrol et.");
+            fail(R.string.sharing_permission_failed);
         }
         return START_NOT_STICKY;
     }
 
-    private void fail(String message) {
+    private void fail(int message) {
         publish(new State(false, message));
         stopSelf();
     }
 
     @SuppressWarnings("deprecation")
     private Notification notification() {
+        Context strings = Language.localized(this);
+        boolean finding = finder.isPlaying();
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager manager = getSystemService(NotificationManager.class);
-            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Telio paylaşımı", NotificationManager.IMPORTANCE_LOW));
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL, strings.getString(R.string.sharing_channel), NotificationManager.IMPORTANCE_LOW));
             builder = new Notification.Builder(this, CHANNEL);
         } else {
             builder = new Notification.Builder(this).setPriority(Notification.PRIORITY_LOW);
@@ -110,14 +121,32 @@ public final class TelemetryService extends Service {
         int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         PendingIntent open = PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class), pendingFlags);
         PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, TelemetryService.class).setAction(STOP), pendingFlags);
-        return builder.setSmallIcon(R.drawable.ic_status).setContentTitle("Telio paylaşımı açık")
-            .setContentText("Pil ve ses durumu Bluetooth üzerinden paylaşılır.")
-            .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true)
-            .addAction(new Notification.Action.Builder(null, "Durdur", stop).build()).build();
+        builder.setSmallIcon(R.drawable.ic_status)
+            .setContentTitle(strings.getString(finding ? R.string.finding_phone : R.string.sharing_on))
+            .setContentText(strings.getString(finding ? R.string.tap_found_it : R.string.sharing_details))
+            .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true);
+        if (finding) {
+            PendingIntent found = PendingIntent.getService(this, 5, new Intent(this, TelemetryService.class).setAction(FOUND), pendingFlags);
+            builder.addAction(new Notification.Action.Builder(null, strings.getString(R.string.found_it), found).build());
+        }
+        return builder.addAction(new Notification.Action.Builder(null, strings.getString(R.string.stop_sharing), stop).build()).build();
+    }
+
+    private void refreshNotification() {
+        if (active != this || session == null) return;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.notify(NOTIFICATION, notification());
+        if (onStateChanged != null) onStateChanged.run();
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        refreshNotification();
+        AndroidUpdate.get(this).refreshNoticeLanguage();
     }
 
     @Override public void onDestroy() {
-        if (activeFinder == finder) activeFinder = null;
+        if (active == this) active = null;
         finder.stop();
         if (session != null) {
             session.close();
@@ -149,7 +178,7 @@ public final class TelemetryService extends Service {
                     server = listener;
                 }
                 while (!stopping) {
-                    status("Bilgisayar bekleniyor…");
+                    status(R.string.waiting_for_pc);
                     // The secure RFCOMM channel authenticates the bond. Only the user-selected bond receives data.
                     BluetoothSocket socket = listener.accept();
                     try {
@@ -167,7 +196,7 @@ public final class TelemetryService extends Service {
                 }
             } catch (IOException | SecurityException failure) {
                 main.post(() -> {
-                    if (session == this && !stopping) fail("Bluetooth kapandı veya paylaşım kesildi. Yeniden başlatabilirsin.");
+                    if (session == this && !stopping) fail(R.string.sharing_disconnected);
                 });
             }
         }
@@ -183,7 +212,7 @@ public final class TelemetryService extends Service {
                 PhoneStatus phone = new PhoneStatus(TelemetryService.this);
                 commands = new Thread(() -> commands(socket, updates), "telio-bluetooth-input");
                 commands.start();
-                status("Bağlı · Durum paylaşılıyor");
+                status(R.string.sharing_connected);
                 while (!stopping) {
                     output.write(phone.read(finder.status()).getBytes(StandardCharsets.US_ASCII));
                     output.write(accessories.read().getBytes(StandardCharsets.UTF_8));
@@ -231,7 +260,7 @@ public final class TelemetryService extends Service {
             }
         }
 
-        private void status(String message) {
+        private void status(int message) {
             main.post(() -> {
                 if (session == this && !stopping) publish(new State(true, message));
             });

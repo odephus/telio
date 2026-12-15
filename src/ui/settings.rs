@@ -1,3 +1,5 @@
+use super::language::Language;
+use super::language::t;
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
@@ -26,12 +28,12 @@ impl MiniLine {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Ringer => "Zil modu",
-            Self::Temperature => "Pil sıcaklığı",
-            Self::Source => "Şarj kaynağı",
-            Self::Screen => "Ekran durumu",
-            Self::Network => "Ağ durumu",
-            Self::Audio => "Ses çıkışı",
+            Self::Ringer => t("Zil modu", "Ringer mode"),
+            Self::Temperature => t("Pil sıcaklığı", "Battery temperature"),
+            Self::Source => t("Şarj kaynağı", "Power source"),
+            Self::Screen => t("Ekran durumu", "Screen status"),
+            Self::Network => t("Ağ durumu", "Network status"),
+            Self::Audio => t("Ses çıkışı", "Audio output"),
         }
     }
 }
@@ -123,6 +125,7 @@ pub(super) struct Settings {
     pub fullscreen: bool,
     pub shortcut: Option<Shortcut>,
     pub updates: Updates,
+    pub language: Language,
 }
 
 impl Default for Settings {
@@ -137,6 +140,7 @@ impl Default for Settings {
             fullscreen: true,
             shortcut: Some(Shortcut::DEFAULT),
             updates: Updates::Off,
+            language: Language::System,
         }
     }
 }
@@ -192,6 +196,7 @@ impl Settings {
                 }
                 ("updates", "stable") => settings.updates = Updates::Stable,
                 ("updates", "rolling") => settings.updates = Updates::Rolling,
+                ("language", value) => settings.language = Language::parse(value),
                 _ => (),
             }
         }
@@ -213,7 +218,7 @@ impl Settings {
             .map_or_else(|| "off".to_owned(), |level| level.to_string());
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
         let content = format!(
-            "mini={}\npinned={}\nlow-battery={limit}\ntarget={}\nphone={}\nmini-line={}\nfullscreen={}\nshortcut={}\nupdates={}\n",
+            "mini={}\npinned={}\nlow-battery={limit}\ntarget={}\nphone={}\nmini-line={}\nfullscreen={}\nshortcut={}\nupdates={}\nlanguage={}\n",
             self.mini,
             self.pinned,
             self.target.map_or_else(|| "off".into(), |v| v.to_string()),
@@ -227,6 +232,7 @@ impl Settings {
                 Updates::Stable => "stable",
                 Updates::Rolling => "rolling",
             },
+            self.language.key(),
         );
         if fs::write(&temporary, content)
             .and_then(|()| fs::rename(&temporary, path))

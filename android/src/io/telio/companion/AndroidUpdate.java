@@ -38,7 +38,7 @@ final class AndroidUpdate {
     private Ready ready;
     private String receiving;
     private String rejected;
-    private String message = "";
+    private int message;
     private boolean installing;
     private boolean notificationRequest;
     private Intent confirmation;
@@ -93,7 +93,7 @@ final class AndroidUpdate {
             if (accept) {
                 receiving = packet.version;
                 rejected = null;
-                message = "";
+                message = 0;
             }
         }
         if (!accept) {
@@ -111,7 +111,7 @@ final class AndroidUpdate {
             if (candidate == null || !stage(packet, candidate, temporary)) {
                 synchronized (this) {
                     rejected = packet.version;
-                    message = "Gelen APK doğrulanamadı.";
+                    message = R.string.update_received_invalid;
                 }
             } else {
                 notifyUpdate(null);
@@ -134,7 +134,7 @@ final class AndroidUpdate {
         }
         if (ready != null && !ready.file.equals(file)) ready.file.delete();
         ready = new Ready(packet.version, packet.hash, file);
-        message = "";
+        message = 0;
         return true;
     }
 
@@ -191,12 +191,12 @@ final class AndroidUpdate {
         return requested;
     }
 
-    synchronized String description() {
-        if (installing) return "Android kurulum işlemi sürüyor…";
-        if (receiving != null) return "Telio " + receiving + " Bluetooth üzerinden alınıyor…";
-        if (!message.isEmpty()) return message;
-        if (ready != null) return "Telio " + ready.version + " kuruluma hazır.";
-        return "Windows Telio yeni APK’yı Bluetooth üzerinden gönderir.";
+    synchronized String description(Context strings) {
+        if (installing) return strings.getString(R.string.update_installing);
+        if (receiving != null) return strings.getString(R.string.update_receiving, receiving);
+        if (message != 0) return strings.getString(message);
+        if (ready != null) return strings.getString(R.string.update_ready, ready.version);
+        return strings.getString(R.string.update_hint);
     }
 
     synchronized Intent takeConfirmation() {
@@ -212,7 +212,7 @@ final class AndroidUpdate {
             installing = true;
             confirmation = null;
             candidate = ready;
-            message = "";
+            message = 0;
         }
         changed();
         new Thread(() -> commit(candidate), "telio-apk-install").start();
@@ -284,7 +284,7 @@ final class AndroidUpdate {
                 ready = null;
                 preferences.edit().remove("version").remove("hash").remove("code").apply();
             }
-            message = success ? "Telio güncellendi." : "Android kurulumu tamamlamadı. Tekrar deneyebilirsin.";
+            message = success ? R.string.update_success : R.string.update_install_failed;
         }
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
         if (notifications != null) notifications.cancel(NOTICE);
@@ -299,9 +299,10 @@ final class AndroidUpdate {
         if (manager == null) return;
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) return;
+        Context strings = Language.localized(context);
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Telio güncellemeleri", NotificationManager.IMPORTANCE_DEFAULT));
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL, strings.getString(R.string.updates), NotificationManager.IMPORTANCE_DEFAULT));
             builder = new Notification.Builder(context, CHANNEL);
         } else {
             builder = new Notification.Builder(context);
@@ -309,10 +310,22 @@ final class AndroidUpdate {
         Intent action = approval == null ? new Intent(context, UpdateEntryActivity.class) : approval;
         PendingIntent open = PendingIntent.getActivity(context, approval == null ? 3 : 4, action,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        String body = approval == null ? "Telio " + ready.version + " kuruluma hazır." : "Devam etmek için Android kurulumunu onayla.";
-        manager.notify(NOTICE, builder.setSmallIcon(R.drawable.ic_status).setContentTitle("Telio güncellemesi")
+        String body = approval == null ? strings.getString(R.string.update_ready, ready.version) : strings.getString(R.string.update_approve);
+        manager.notify(NOTICE, builder.setSmallIcon(R.drawable.ic_status).setContentTitle(strings.getString(R.string.update_title))
             .setContentText(body).setContentIntent(open).setOnlyAlertOnce(true).setAutoCancel(true)
-            .addAction(new Notification.Action.Builder(null, "Güncelle", open).build()).build());
+            .addAction(new Notification.Action.Builder(null, strings.getString(R.string.update), open).build()).build());
+    }
+
+    synchronized void refreshNoticeLanguage() {
+        if (ready == null || (installing && confirmation == null)) return;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        for (android.service.notification.StatusBarNotification notice : manager.getActiveNotifications()) {
+            if (notice.getId() == NOTICE) {
+                notifyUpdate(confirmation);
+                return;
+            }
+        }
     }
 
     private static final class Ready {
