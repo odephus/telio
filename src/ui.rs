@@ -65,6 +65,7 @@ const MENU_SILENCE: usize = 14;
 const MENU_DIAGNOSTICS: usize = 15;
 const MENU_ACCESSORIES: usize = 16;
 const MENU_FORGET: usize = 17;
+const MENU_START_IN_TRAY: usize = 18;
 const MENU_MINI_BASE: usize = 20;
 const MENU_CHECK_UPDATE: usize = 30;
 const MENU_UPDATE_OFF: usize = 31;
@@ -265,16 +266,15 @@ fn open(demo: bool, settings: Settings) -> Result<(), ()> {
             return Err(());
         }
         let dpi = GetDpiForSystem().max(96);
-        let (width, height) = size(settings.mini, dpi);
-        let mut area = RECT::default();
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+        let area = startup_work_area(settings.anchor);
+        let [x, y, width, height] = startup_bounds(settings, area, dpi);
         let window = CreateWindowExW(
             WS_EX_TOOLWINDOW | if settings.pinned { WS_EX_TOPMOST } else { 0 },
             class.lpszClassName,
             w!("Telio"),
             WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
-            (area.right - width - scale(24, dpi)).max(area.left),
-            (area.bottom - height - scale(24, dpi)).max(area.top),
+            x,
+            y,
             width,
             height,
             null_mut(),
@@ -287,13 +287,12 @@ fn open(demo: bool, settings: Settings) -> Result<(), ()> {
         }
         let window_dpi = GetDpiForWindow(window).max(96);
         if window_dpi != dpi {
-            let (width, height) = size(settings.mini, window_dpi);
-            let margin = scale(24, window_dpi);
+            let [x, y, width, height] = startup_bounds(settings, area, window_dpi);
             SetWindowPos(
                 window,
                 null_mut(),
-                (area.right - width - margin).max(area.left),
-                (area.bottom - height - margin).max(area.top),
+                x,
+                y,
                 width,
                 height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
@@ -336,7 +335,9 @@ fn open(demo: bool, settings: Settings) -> Result<(), ()> {
         );
         SetWindowLongPtrW(window, GWLP_USERDATA, (&widget as *const Widget) as isize);
         register_tray(window, &widget);
-        ShowWindow(window, SW_SHOWNORMAL);
+        if demo || !settings.start_in_tray || !widget.tray.registered() {
+            reveal(window, SW_SHOWNORMAL);
+        }
         register_shortcut(window, &widget, settings.shortcut);
         set_fullscreen_timer(window, &widget);
         if !demo {
@@ -439,7 +440,7 @@ unsafe extern "system" fn window_proc(
                 if !widget.tray.registered() && IsWindowVisible(window) == 0 {
                     widget.full_hidden.set(false);
                     reset_fullscreen_candidate(window, widget);
-                    ShowWindow(window, SW_SHOWNOACTIVATE);
+                    reveal(window, SW_SHOWNOACTIVATE);
                 }
                 sync(window, widget);
             }
@@ -457,6 +458,15 @@ unsafe extern "system" fn window_proc(
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 redraw(window);
+            }
+            WM_EXITSIZEMOVE => {
+                let mut settings = widget.settings.get();
+                if let Some(anchor) = window_anchor(window)
+                    && settings.anchor != Some(anchor)
+                {
+                    settings.anchor = Some(anchor);
+                    widget.save(settings);
+                }
             }
             WM_NCHITTEST => {
                 let (x, y) = xy(lparam);
@@ -551,9 +561,14 @@ fn activate(window: HWND, widget: &Widget, action: Action) {
             Action::Layout => {
                 let mut settings = widget.settings.get();
                 settings.mini = !settings.mini;
-                widget.save(settings);
+                widget.settings.set(settings);
                 widget.hover.set(None);
-                resize(window, widget);
+                resize(window, settings.mini, widget.dpi.get());
+                if settings.anchor.is_some() {
+                    settings.anchor = window_anchor(window).or(settings.anchor);
+                }
+                widget.save(settings);
+                redraw(window);
             }
             Action::Pin => {
                 let mut settings = widget.settings.get();
@@ -580,30 +595,64 @@ fn activate(window: HWND, widget: &Widget, action: Action) {
     }
 }
 
-fn resize(window: HWND, widget: &Widget) {
+fn work_area(monitor: HMONITOR) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.rcWork)
+}
+
+fn startup_work_area(anchor: Option<(i32, i32)>) -> RECT {
     unsafe {
-        let mut rect = RECT::default();
-        if GetWindowRect(window, &mut rect) == 0 {
+        if let Some((x, y)) = anchor
+            && let Some(area) =
+                work_area(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST))
+        {
+            return area;
+        }
+        let mut area = RECT::default();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+        area
+    }
+}
+
+fn fit_position(area: RECT, (x, y): (i32, i32), (width, height): (i32, i32)) -> (i32, i32) {
+    (
+        x.clamp(area.left, (area.right - width).max(area.left)),
+        y.clamp(area.top, (area.bottom - height).max(area.top)),
+    )
+}
+
+fn startup_bounds(settings: Settings, area: RECT, dpi: u32) -> [i32; 4] {
+    let (width, height) = size(settings.mini, dpi);
+    let margin = scale(24, dpi);
+    let position = settings.anchor.map_or(
+        (area.right - width - margin, area.bottom - height - margin),
+        // Use the last pixel inside the widget so an edge matches its own monitor.
+        |(x, y)| (x.saturating_sub(width - 1), y.saturating_sub(height - 1)),
+    );
+    let (x, y) = fit_position(area, position, (width, height));
+    [x, y, width, height]
+}
+
+fn window_anchor(window: HWND) -> Option<(i32, i32)> {
+    let mut rect = RECT::default();
+    (unsafe { IsIconic(window) == 0 && GetWindowRect(window, &mut rect) != 0 })
+        .then_some((rect.right - 1, rect.bottom - 1))
+}
+
+fn resize(window: HWND, mini: bool, dpi: u32) {
+    unsafe {
+        let Some((right, bottom)) = window_anchor(window) else {
             return;
-        }
-        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
         };
-        let (width, height) = size(widget.settings.get().mini, widget.dpi.get());
-        let mut x = rect.right - width;
-        let mut y = rect.bottom - height;
-        if GetMonitorInfoW(monitor, &mut info) != 0 {
-            x = x.clamp(
-                info.rcWork.left,
-                (info.rcWork.right - width).max(info.rcWork.left),
-            );
-            y = y.clamp(
-                info.rcWork.top,
-                (info.rcWork.bottom - height).max(info.rcWork.top),
-            );
-        }
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        let (width, height) = size(mini, dpi);
+        let position = (right + 1 - width, bottom + 1 - height);
+        let (x, y) = work_area(monitor).map_or(position, |area| {
+            fit_position(area, position, (width, height))
+        });
         SetWindowPos(
             window,
             null_mut(),
@@ -613,17 +662,31 @@ fn resize(window: HWND, widget: &Widget) {
             height,
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
-        redraw(window);
+    }
+}
+
+fn reveal(window: HWND, command: SHOW_WINDOW_CMD) {
+    unsafe {
+        ShowWindow(window, command);
+        // A launcher can override the first ShowWindow call through STARTUPINFO.
+        if IsIconic(window) != 0 {
+            ShowWindow(window, SW_RESTORE);
+        } else if IsWindowVisible(window) == 0 {
+            ShowWindow(window, command);
+        }
     }
 }
 
 fn show(window: HWND) {
     unsafe {
-        if IsIconic(window) != 0 {
-            ShowWindow(window, SW_RESTORE);
-        } else {
-            ShowWindow(window, SW_SHOW);
-        }
+        reveal(
+            window,
+            if IsIconic(window) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
         SetForegroundWindow(window);
         redraw(window);
     }
@@ -641,6 +704,9 @@ fn hide(window: HWND, widget: &Widget) {
     reset_fullscreen_candidate(window, widget);
     widget.full_hidden.set(false);
     unsafe {
+        if IsWindowVisible(window) == 0 {
+            return;
+        }
         ShowWindow(
             window,
             if widget.tray.registered() {
@@ -1392,6 +1458,17 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
             MENU_FULLSCREEN,
             wide(t("Tam ekranda gizle", "Hide in full screen")).as_ptr(),
         );
+        AppendMenuW(
+            menu,
+            MF_STRING
+                | if settings.start_in_tray {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                },
+            MENU_START_IN_TRAY,
+            wide(t("Açılışta tepside başlat", "Start in system tray")).as_ptr(),
+        );
         append_update_menu(menu, widget, settings);
         let languages = CreatePopupMenu();
         if !languages.is_null() {
@@ -1554,6 +1631,11 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                 settings.fullscreen = !settings.fullscreen;
                 widget.save(settings);
                 set_fullscreen_timer(window, widget);
+            }
+            MENU_START_IN_TRAY => {
+                let mut settings = widget.settings.get();
+                settings.start_in_tray = !settings.start_in_tray;
+                widget.save(settings);
             }
             MENU_FORGET => {
                 let mut settings = widget.settings.get();

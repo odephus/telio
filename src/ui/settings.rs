@@ -118,6 +118,8 @@ impl Shortcut {
 pub(super) struct Settings {
     pub mini: bool,
     pub pinned: bool,
+    pub anchor: Option<(i32, i32)>,
+    pub start_in_tray: bool,
     pub limit: Option<u8>,
     pub target: Option<u8>,
     pub last_phone: Option<u64>,
@@ -133,6 +135,8 @@ impl Default for Settings {
         Self {
             mini: false,
             pinned: true,
+            anchor: None,
+            start_in_tray: false,
             limit: Some(20),
             target: None,
             last_phone: None,
@@ -162,6 +166,12 @@ impl Settings {
             match (key, value) {
                 ("mini", "true" | "false") => settings.mini = value == "true",
                 ("pinned", "true" | "false") => settings.pinned = value == "true",
+                ("anchor", value) => {
+                    settings.anchor = value
+                        .split_once(',')
+                        .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
+                }
+                ("start-in-tray", "true" | "false") => settings.start_in_tray = value == "true",
                 ("low-battery", "off") => settings.limit = None,
                 ("low-battery", value) => {
                     if let Ok(limit) = value.parse::<u8>()
@@ -218,9 +228,12 @@ impl Settings {
             .map_or_else(|| "off".to_owned(), |level| level.to_string());
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
         let content = format!(
-            "mini={}\npinned={}\nlow-battery={limit}\ntarget={}\nphone={}\nmini-line={}\nfullscreen={}\nshortcut={}\nupdates={}\nlanguage={}\n",
+            "mini={}\npinned={}\nanchor={}\nstart-in-tray={}\nlow-battery={limit}\ntarget={}\nphone={}\nmini-line={}\nfullscreen={}\nshortcut={}\nupdates={}\nlanguage={}\n",
             self.mini,
             self.pinned,
+            self.anchor
+                .map_or_else(String::new, |(x, y)| format!("{x},{y}")),
+            self.start_in_tray,
             self.target.map_or_else(|| "off".into(), |v| v.to_string()),
             self.last_phone
                 .map_or_else(String::new, |v| format!("{v:012X}")),
