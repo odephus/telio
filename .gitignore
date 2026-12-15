@@ -1,0 +1,10 @@
+/target/
+/.build/
+/dist/
+*.p12
+*.jks
+*.keystore
+*.pem
+*.apk
+*.exe
+*.local.ini
