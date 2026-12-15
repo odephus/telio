@@ -2,6 +2,7 @@
 
 mod battery;
 mod bluetooth;
+mod phone_update;
 mod protocol;
 mod ui;
 

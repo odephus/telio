@@ -1,4 +1,5 @@
 use crate::battery::{ChargeSummary, Charging, History, LowBattery, Reading, Sample};
+use crate::phone_update::{ApkTransfer, PhonePackage, ReleaseVersion};
 use crate::protocol::{Finder, Framer};
 use std::io;
 use std::mem::size_of;
@@ -13,6 +14,7 @@ use windows_sys::core::GUID;
 const SERVICE: GUID = GUID::from_u128(0xa1d02418_4fbd_4298_a205_2a9cba567b4a);
 const ATTEMPT_LIMIT: Duration = Duration::from_secs(16);
 const STALE_AFTER: Duration = Duration::from_secs(12);
+const APK_STALL: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug)]
 pub struct Device {
@@ -108,6 +110,9 @@ struct Link {
     charging: Charging,
     failure: Option<Failure>,
     find: Option<FindCommand>,
+    apk: Option<PhonePackage>,
+    apk_sending: bool,
+    last_apk: Option<(ReleaseVersion, Instant)>,
 }
 
 pub struct Snapshot {
@@ -117,6 +122,7 @@ pub struct Snapshot {
     pub graph: Vec<Sample>,
     pub summary: Option<ChargeSummary>,
     pub failure: Option<Failure>,
+    pub apk_sending: bool,
 }
 
 pub struct Connection {
@@ -153,6 +159,9 @@ impl Connection {
         }
         link.failure = None;
         link.find = None;
+        link.apk = None;
+        link.apk_sending = false;
+        link.last_apk = None;
         link.status = if device.is_some() {
             Status::Connecting
         } else {
@@ -176,6 +185,7 @@ impl Connection {
             },
             summary: link.charging.summary,
             failure: link.failure,
+            apk_sending: link.apk_sending || link.apk.is_some(),
         }
     }
 
@@ -221,6 +231,29 @@ impl Connection {
         self.link.lock().unwrap().pending_alert.take()
     }
 
+    pub fn offer_apk(&self, package: PhonePackage, retry: bool) -> bool {
+        let mut link = self.link.lock().unwrap();
+        if link.status != Status::Live || link.apk_sending || link.apk.is_some() {
+            return false;
+        }
+        let Some(phone) = link
+            .history
+            .latest
+            .and_then(|reading| reading.data.phone.update)
+        else {
+            return false;
+        };
+        if !phone.wants(package.version, retry)
+            || link.last_apk.is_some_and(|(version, sent_at)| {
+                version == package.version && (!retry || sent_at.elapsed() < Duration::from_secs(5))
+            })
+        {
+            return false;
+        }
+        link.apk = Some(package);
+        true
+    }
+
     fn current(&self, generation: u64) -> bool {
         self.link.lock().unwrap().generation == generation
     }
@@ -232,6 +265,9 @@ impl Connection {
                 link.history.interrupt();
                 link.charging.interrupt();
                 link.find = None;
+                link.apk = None;
+                link.apk_sending = false;
+                link.last_apk = None;
             }
             link.status = status;
             drop(link);
@@ -279,20 +315,66 @@ impl Connection {
         let mut framer = Framer::default();
         let mut last_packet = Instant::now();
         let mut buffer = [0; 512];
+        let mut apk = None::<ApkTransfer>;
+        let mut last_progress = Instant::now();
         while self.current(generation) && last_packet.elapsed() < STALE_AFTER {
-            let command = {
+            let (command, package) = {
                 let mut link = self.link.lock().unwrap();
                 if link.generation != generation {
                     break;
                 }
-                link.find.take()
+                if apk.is_some() {
+                    (None, None)
+                } else {
+                    let command = link.find.take();
+                    let package = link.apk.take();
+                    if let Some(package) = &package {
+                        link.last_apk = Some((package.version, Instant::now()));
+                        link.apk_sending = true;
+                    }
+                    (command, package)
+                }
             };
             if let Some(command) = command
                 && socket.send_command(command).is_err()
             {
                 break;
             }
-            match socket.read(&mut buffer) {
+            if let Some(package) = package {
+                apk = ApkTransfer::open(&package).ok();
+                last_progress = Instant::now();
+                if apk.is_none() {
+                    self.apk_finished(generation, notify);
+                }
+            }
+            let mut receive_wait = Duration::from_secs(1);
+            if let Some(transfer) = &mut apk {
+                let bytes = match transfer.part() {
+                    Ok(bytes) => bytes,
+                    // The stream cannot resume command framing mid-package.
+                    Err(_) => break,
+                };
+                if bytes.is_empty() {
+                    apk = None;
+                    self.apk_finished(generation, notify);
+                } else {
+                    match socket.try_send(bytes) {
+                        Ok(written) if written > 0 => {
+                            transfer.sent(written);
+                            last_progress = Instant::now();
+                            receive_wait = Duration::ZERO;
+                        }
+                        Err(error)
+                            if error.kind() == io::ErrorKind::WouldBlock
+                                && last_progress.elapsed() < APK_STALL =>
+                        {
+                            receive_wait = Duration::from_millis(25);
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            match socket.read(&mut buffer, receive_wait) {
                 Ok(0) => break,
                 Ok(length) => {
                     for packet in buffer[..length].iter().filter_map(|&b| framer.push(b)) {
@@ -316,6 +398,18 @@ impl Connection {
             Failure::Disconnected
         } else {
             Failure::Data
+        }
+    }
+
+    fn apk_finished(&self, generation: u64, notify: &impl Fn()) {
+        let mut link = self.link.lock().unwrap();
+        if link.generation == generation {
+            link.apk_sending = false;
+            if let Some((_, last_sent)) = &mut link.last_apk {
+                *last_sent = Instant::now();
+            }
+            drop(link);
+            notify();
         }
     }
 
@@ -461,11 +555,11 @@ impl Socket {
         set
     }
 
-    fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
+    fn read(&self, buffer: &mut [u8], wait: Duration) -> io::Result<usize> {
         let mut read = self.set();
         let timeout = TIMEVAL {
-            tv_sec: 1,
-            tv_usec: 0,
+            tv_sec: wait.as_secs() as i32,
+            tv_usec: wait.subsec_micros() as i32,
         };
         unsafe {
             if check(select(0, &mut read, null_mut(), null_mut(), &timeout))? == 0 {
@@ -473,6 +567,10 @@ impl Socket {
             }
             Ok(check(recv(self.0, buffer.as_mut_ptr(), buffer.len() as i32, 0))? as usize)
         }
+    }
+
+    fn try_send(&self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(check(unsafe { send(self.0, bytes.as_ptr(), bytes.len() as i32, 0) })? as usize)
     }
 
     fn send_command(&self, command: FindCommand) -> io::Result<()> {

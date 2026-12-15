@@ -8,8 +8,30 @@ $headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'Telio-Upda
 function Name-Version([string]$tag) {
     if ($tag -notmatch '^v?(\d{1,6}\.\d{1,6}\.\d{1,6})(?:-(?:preview|rc)\.(\d{1,6}))?$') { return $null }
     $base = [version]$Matches[1]
-    $rank = if ($Matches[2]) { [int]$Matches[2] } else { [int]::MaxValue }
+    $rank = if ($Matches[2]) {
+        [int]$Matches[2] + $(if ($tag -match '-rc\.') { 1000000 } else { 0 })
+    } else { [int]::MaxValue }
     return [version]::new($base.Major, $base.Minor, $base.Build, $rank)
+}
+
+function Save-Asset($asset, [string]$destination) {
+    $digest = $asset.digest.Substring(7).ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $destination) -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) {
+        $temporary = "$destination.$PID.tmp"
+        try {
+            $assetHeaders = $headers.Clone()
+            $assetHeaders.Accept = 'application/octet-stream'
+            if ($asset.id -notmatch '^\d+$') { throw 'Sürüm dosyası kimliği geçersiz.' }
+            Invoke-WebRequest -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases/assets/$($asset.id)" -Headers $assetHeaders -TimeoutSec 30 -OutFile $temporary
+            if ((Get-Item -LiteralPath $temporary).Length -ne $asset.size -or (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) {
+                throw 'Güncelleme dosyasının boyutu veya SHA-256 değeri doğrulanamadı.'
+            }
+            Move-Item -LiteralPath $temporary -Destination $destination -Force
+        } finally {
+            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+        }
+    }
+    return $digest
 }
 
 try {
@@ -29,32 +51,39 @@ try {
     $release = $null
     $asset = $null
     $newest = $current
+    $androidRelease = $null
+    $androidAsset = $null
+    $newestAndroid = [version]::new(0, 0, 0, 0)
     foreach ($item in $releases) {
         if ($item.draft -or (($item.prerelease -or $item.tag_name.Contains('-')) -and $env:TELIO_UPDATE_CHANNEL -ne 'rolling')) { continue }
         $version = Name-Version $item.tag_name
-        $payload = $item.assets | Where-Object { $_.name -eq 'Telio-Windows-x64.exe' -and $_.digest -match '^sha256:[0-9a-f]{64}$' -and $_.size -lt 15000000 } | Select-Object -First 1
+        $payload = $item.assets | Where-Object { $_.name -eq 'Telio-Windows-x64.exe' -and $_.digest -match '^sha256:[0-9a-f]{64}$' -and $_.size -gt 0 -and $_.size -lt 15000000 } | Select-Object -First 1
         if ($version -and $version -gt $newest -and $payload) { $release = $item; $asset = $payload; $newest = $version }
-    }
-    if (-not $release) { [Console]::WriteLine('CURRENT'); exit 0 }
-    $tag = $release.tag_name
-    $digest = $asset.digest.Substring(7).ToLowerInvariant()
-    $directory = Join-Path $env:LOCALAPPDATA 'Telio/updates'
-    New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    $destination = Join-Path $directory "$tag.exe"
-    if (-not (Test-Path -LiteralPath $destination) -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest) {
-        $temporary = Join-Path $directory "$tag.$PID.tmp"
-        try {
-            $headers.Accept = 'application/octet-stream'
-            if ($asset.id -notmatch '^\d+$') { throw 'Sürüm dosyası kimliği geçersiz.' }
-            Invoke-WebRequest -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases/assets/$($asset.id)" -Headers $headers -TimeoutSec 30 -OutFile $temporary
-            $hash = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($hash -ne $digest) { throw 'Güncelleme dosyasının SHA-256 doğrulaması başarısız.' }
-            Move-Item -LiteralPath $temporary -Destination $destination -Force
-        } finally {
-            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+        if ($env:TELIO_CHECK_ANDROID -eq '1' -and $version -and $version -gt $newestAndroid) {
+            $apk = $item.assets | Where-Object { $_.name -eq 'Telio-Android.apk' -and $_.digest -match '^sha256:[0-9a-f]{64}$' -and $_.size -gt 0 -and $_.size -le 8MB } | Select-Object -First 1
+            if ($apk) { $androidRelease = $item; $androidAsset = $apk; $newestAndroid = $version }
         }
     }
-    [Console]::WriteLine("READY|$tag|$digest")
+    $directory = Join-Path $env:LOCALAPPDATA 'Telio/updates'
+    if ($release -or $androidRelease) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
+    if ($release) {
+        $tag = $release.tag_name
+        try {
+            $digest = Save-Asset $asset (Join-Path $directory "$tag.exe")
+            [Console]::WriteLine("READY|$tag|$digest")
+        } catch {
+            [Console]::WriteLine('WINERROR|' + ($_.Exception.Message -replace '[\r\n|]+', ' '))
+        }
+    } else { [Console]::WriteLine('CURRENT') }
+    if ($androidRelease) {
+        $tag = $androidRelease.tag_name
+        try {
+            $digest = Save-Asset $androidAsset (Join-Path $directory "android-$tag.apk")
+            [Console]::WriteLine("APK|$tag|$digest")
+        } catch {
+            [Console]::WriteLine('APKERROR|' + ($_.Exception.Message -replace '[\r\n|]+', ' '))
+        }
+    }
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
     exit 1

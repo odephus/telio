@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -39,9 +40,17 @@ public final class MainActivity extends Activity {
     private Button pick;
     private Button share;
     private final Runnable refresh = this::refresh;
+    private AndroidUpdate updates;
+    private TextView updateStatus;
+    private Button updateButton;
+    private boolean updateVisible;
+    private boolean waitForInstallPermission;
+    private final Runnable refreshUpdate = this::refreshUpdate;
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        updates = AndroidUpdate.get(this);
+        waitForInstallPermission = savedInstanceState != null && savedInstanceState.getBoolean("installPermission");
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
 
@@ -101,23 +110,92 @@ public final class MainActivity extends Activity {
         Button silence = button("Bulma sesini durdur", SURFACE, MINT);
         silence.setOnClickListener(view -> TelemetryService.stopFinder());
         add(content, silence, 4);
+        add(content, label("Telio güncellemeleri", 15, TEXT, true), 22);
+        updateStatus = label("", 14, MUTED, false);
+        updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(content, updateStatus, 6);
+        updateButton = button("Güncelle", SURFACE, MINT);
+        updateButton.setOnClickListener(view -> requestUpdate());
+        add(content, updateButton, 5);
+        refreshUpdate();
         add(content, label("Önce Windows ile telefonu eşleştir. Paylaşımı başlattıktan sonra Windows'taki Telio'dan telefonunu seç.", 14, MUTED, false), 14);
     }
 
     @Override protected void onStart() {
         super.onStart();
         TelemetryService.onStateChanged = refresh;
+        updates.listen(refreshUpdate);
         refresh();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        updateVisible = true;
         refresh();
+        refreshUpdate();
+        if (waitForInstallPermission) {
+            waitForInstallPermission = false;
+            if (canInstallPackages()) updates.install();
+        }
+        openRequestedUpdate();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (updateVisible) openRequestedUpdate();
+    }
+
+    private void openRequestedUpdate() {
+        if (updates.takeNotificationRequest()) requestUpdate();
+    }
+
+    @Override protected void onPause() {
+        updateVisible = false;
+        super.onPause();
     }
 
     @Override protected void onStop() {
         if (TelemetryService.onStateChanged == refresh) TelemetryService.onStateChanged = null;
+        updates.stopListening(refreshUpdate);
         super.onStop();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("installPermission", waitForInstallPermission);
+        super.onSaveInstanceState(state);
+    }
+
+    private boolean canInstallPackages() {
+        return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void requestUpdate() {
+        if (!canInstallPackages()) {
+            waitForInstallPermission = true;
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            } catch (ActivityNotFoundException | SecurityException noSettings) {
+                waitForInstallPermission = false;
+                updateStatus.setText("Android ayarlarından Telio için uygulama kurma izni ver.");
+            }
+        } else {
+            updates.install();
+        }
+    }
+
+    private void refreshUpdate() {
+        updateStatus.setText(updates.description());
+        updateButton.setVisibility(updates.hasUpdate() ? View.VISIBLE : View.GONE);
+        updateButton.setEnabled(updates.canInstall());
+        if (updateVisible) {
+            Intent confirmation = updates.takeConfirmation();
+            if (confirmation != null) {
+                try { startActivity(confirmation); }
+                catch (ActivityNotFoundException | SecurityException unavailable) {
+                    updateStatus.setText("Android kurulum ekranı açılamadı. Telio bildiriminden tekrar dene.");
+                }
+            }
+        }
     }
 
     private void chooseComputer() {

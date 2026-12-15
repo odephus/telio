@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import java.io.BufferedInputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -175,16 +176,18 @@ public final class TelemetryService extends Service {
             PowerManager manager = getSystemService(PowerManager.class);
             PowerManager.WakeLock wake = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Telio:activeLink");
             wake.acquire();
+            Thread commands = null;
             try (Accessories accessories = new Accessories(TelemetryService.this, bluetooth, approved)) {
                 OutputStream output = socket.getOutputStream();
-                InputStream input = socket.getInputStream();
+                AndroidUpdate updates = AndroidUpdate.get(TelemetryService.this);
                 PhoneStatus phone = new PhoneStatus(TelemetryService.this);
-                Commands commands = new Commands();
+                commands = new Thread(() -> commands(socket, updates), "telio-bluetooth-input");
+                commands.start();
                 status("Bağlı · Durum paylaşılıyor");
                 while (!stopping) {
-                    commands.read(input, finder);
                     output.write(phone.read(finder.status()).getBytes(StandardCharsets.US_ASCII));
                     output.write(accessories.read().getBytes(StandardCharsets.UTF_8));
+                    output.write(updates.wireStatus().getBytes(StandardCharsets.US_ASCII));
                     output.write(telemetry.read());
                     output.flush();
                     Thread.sleep(3000);
@@ -194,8 +197,37 @@ public final class TelemetryService extends Service {
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
             } finally {
+                closeQuietly(socket);
+                if (commands != null) {
+                    try { commands.join(2000); }
+                    catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+                }
                 finder.stop();
                 wake.release();
+            }
+        }
+
+        private void commands(BluetoothSocket socket, AndroidUpdate updates) {
+            try (InputStream input = new BufferedInputStream(socket.getInputStream(), 4096)) {
+                StringBuilder line = new StringBuilder(128);
+                int next;
+                // This reader belongs to the same authenticated RFCOMM socket as the status writer.
+                while (!stopping && (next = input.read()) != -1) {
+                    if (next == '\n') {
+                        if ("TELIO/FIND".contentEquals(line)) finder.play();
+                        else if ("TELIO/SILENCE".contentEquals(line)) finder.stop();
+                        else if (line.indexOf("TELIO/APK|") == 0) updates.receive(ApkWire.parse(line.toString()), input);
+                        line.setLength(0);
+                    } else if (line.length() < 128 && next >= 32 && next <= 126) {
+                        line.append((char)next);
+                    } else {
+                        throw new IOException("Invalid Telio command");
+                    }
+                }
+            } catch (IOException disconnected) {
+                // Closing the socket also wakes the status writer.
+            } finally {
+                closeQuietly(socket);
             }
         }
 
@@ -216,29 +248,6 @@ public final class TelemetryService extends Service {
             worker.interrupt();
             closeQuietly(openServer);
             closeQuietly(openClient);
-        }
-    }
-
-    private static final class Commands {
-        private final StringBuilder line = new StringBuilder(24);
-        private boolean overflow;
-
-        void read(InputStream input, FindTone finder) throws IOException {
-            int bytes = Math.min(96, input.available());
-            for (int i = 0; i < bytes; i++) {
-                int next = input.read();
-                if (next < 0) throw new IOException("Bluetooth link closed");
-                if (next == '\n') {
-                    if (!overflow && "TELIO/FIND".contentEquals(line)) finder.play();
-                    if (!overflow && "TELIO/SILENCE".contentEquals(line)) finder.stop();
-                    line.setLength(0);
-                    overflow = false;
-                } else if (line.length() < 24) {
-                    line.append((char)next);
-                } else {
-                    overflow = true;
-                }
-            }
         }
     }
 

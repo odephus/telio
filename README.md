@@ -7,7 +7,7 @@ Windows için Rust tabanlı, üstte kalabilen bir Android durum widget’ı. Pil
 1. `dist/Telio-Android.apk` dosyasını telefona kopyala, kur ve **Telio**’yu aç.
 2. Windows’un **Bluetooth ve cihazlar** ayarlarından telefonunu eşleştir.
 3. Telefonda **Bilgisayar seç** düğmesine bas, istenen **Yakındaki Cihazlar** iznini ver ve eşleştirdiğin Windows bilgisayarını seç. Ardından **Paylaşımı başlat** düğmesine bas.
-4. Bilgisayarda `dist/Telio-1.2.exe` dosyasını aç. **Telefon seç** menüsünden telefonunu seç. Telio, son başarılı bağlantıyı sonraki açılışta yeniden dener.
+4. Bilgisayarda `dist/Telio-1.3.exe` dosyasını aç. **Telefon seç** menüsünden telefonunu seç. Telio, son başarılı bağlantıyı sonraki açılışta yeniden dener.
 
 Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm ve üzerinden geçen süre görünür. Telio yeniden bağlanmayı dener. Paylaşımı telefondaki **Paylaşımı durdur** düğmesinden veya Telio bildiriminden kapatabilirsin.
 
@@ -30,13 +30,19 @@ Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm 
 - Aksesuar listesi paylaşım için seçtiğin bilgisayarı içermez. Telio, Android’in bildirdiği aksesuar pil değerlerini ve uygun bağlı cihazlarda BLE Battery Service verisini okur. Pilini paylaşmayan aksesuarlar `—` ile görünür.
 - Telefon, seçtiğin eşleştirilmiş bilgisayara verileri şifreli Bluetooth bağlantısıyla gönderir. Ekran kilitliyken veri iletiminin sürmesi için uygulama, bilgisayar bağlıyken telefonu kısmi uyanık tutar.
 
-`Telio-1.2.exe --demo` örnek verilerle widget’ı açar.
+`Telio-1.3.exe --demo` örnek verilerle widget’ı açar.
 
 ## GitHub sürümleri
 
 **GitHub güncellemeleri** menüsünde el ile kontrol edebilir, kararlı kanalı veya rolling deneme kanalını açabilirsin. Otomatik kontrol seçilen kanalda açılışta ve altı saatte bir çalışır. Yeni Windows paketi indirilir ve GitHub’ın SHA-256 değeriyle doğrulanır. Kurulum, yeniden başlatma onayıyla yapılır. Özel depoya erişim için Git for Windows’un mevcut GitHub oturumu kullanılır.
 
-GitHub Actions `v1.2.1` veya `v1.2.1-preview.1` biçimindeki etiketlerden Windows paketini üretir. Android APK’sını aynı yerel anahtarla imzalayıp sürüme ekle. Android imza anahtarı, yerel paketler ve derleme çıktıları Git kapsamı dışındadır.
+### Telefon güncellemeleri
+
+Güncelleyiciyi içeren ilk APK’yı (1.3.0 veya üzeri) telefona bir kez elle kur. Windows’ta kararlı ya da rolling kanal açıkken Telio, kanaldaki en yeni imzalı APK’yı indirip doğrular. Daha eski Telio sürümünün çalıştığı eşleştirilmiş telefon bağlandığında APK şifreli Bluetooth bağlantısından aktarılır. Kanal kapalıysa **GitHub güncellemeleri → Telefon güncellemesi…** ile aktarımı elle başlatabilirsin.
+
+Android, dosyanın SHA-256 değerini, paket adını, sürüm kodunu ve mevcut imzayı doğruladıktan sonra **Güncelle** bildirimini gösterir. Aynı düğme Android Telio içinde de bulunur. İlk kullanımda Android, Telio’dan uygulama kurmaya izin vermeni isteyebilir. Kurulum için ek onay gerektiğinde Android kendi kurulum ekranını açar.
+
+GitHub Actions `v1.3.1` veya `v1.3.1-preview.1` biçimindeki etiketlerden Windows paketini üretir. Telefon güncellemesi için `AndroidManifest.xml` içindeki `versionName` değerini sürüm etiketiyle eşleştir, `versionCode` değerini artır, APK’yı aynı yerel anahtarla imzala ve GitHub sürümüne `Telio-Android.apk` adıyla ekle. APK ve Windows sürümleri bağımsız kontrol edilir. Android imza anahtarı, yerel paketler ve derleme çıktıları Git kapsamı dışındadır.
 
 ## Kaynaktan derleme
 

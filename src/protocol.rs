@@ -1,3 +1,5 @@
+use crate::phone_update::PhoneUpdate;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Power {
     Unplugged,
@@ -64,6 +66,7 @@ pub struct PhoneInfo {
     pub headphones: bool,
     pub finder: Finder,
     pub accessories: [Accessory; 4],
+    pub update: Option<PhoneUpdate>,
 }
 
 impl PhoneInfo {
@@ -253,6 +256,10 @@ impl Framer {
                 self.phone = PhoneInfo::parse(extension).unwrap_or_default();
                 return None;
             }
+            if let Some(extension) = line.strip_prefix(b"TELIO/U|") {
+                self.phone.update = PhoneUpdate::parse(extension);
+                return None;
+            }
             if let Some(extension) = line.strip_prefix(b"TELIO/A|") {
                 if let Some((level, name)) = std::str::from_utf8(extension)
                     .ok()
@@ -356,6 +363,20 @@ mod tests {
         assert_eq!(readings[0].phone.accessories[1].level, None);
         assert_eq!(readings[0].phone.accessories[2], Accessory::default());
         assert_eq!(readings[1].phone, PhoneInfo::default());
+    }
+
+    #[test]
+    fn phone_update_capability_is_read_alongside_legacy_telemetry() {
+        let mut framer = Framer::default();
+        let stream = b"TELIO/I|1|2|2|1|1\nTELIO/U|1.3.0|1.3.1|2\nTELIO/1|76|1|0|1|0|1|2|3|4\nTELIO/1|75|0|0|1|0|1|2|3|4\n";
+        let readings: Vec<_> = stream
+            .iter()
+            .filter_map(|&byte| framer.push(byte))
+            .collect();
+        let update = readings[0].phone.update.unwrap();
+        assert_eq!(update.status, crate::phone_update::PhoneUpdateStatus::Ready);
+        assert_eq!(readings[0].battery, Some(76));
+        assert!(readings[1].phone.update.is_none());
     }
 
     #[test]

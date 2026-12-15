@@ -1,6 +1,8 @@
 param(
     [string]$Sdk = $env:ANDROID_HOME,
-    [string]$Jdk = $env:JAVA_HOME
+    [string]$Jdk = $env:JAVA_HOME,
+    [string]$Manifest,
+    [string]$OutputApk
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,6 +39,8 @@ $apksigner = Join-Path $tools.FullName 'apksigner.bat'
 $android = Join-Path $PSScriptRoot 'android'
 $work = Join-Path $PSScriptRoot '.build'
 $dist = Join-Path $PSScriptRoot 'dist'
+if (-not $Manifest) { $Manifest = Join-Path $android 'AndroidManifest.xml' }
+if (-not $OutputApk) { $OutputApk = Join-Path $dist 'Telio-Android.apk' }
 $run = Join-Path $work ('android-' + [Guid]::NewGuid().ToString('N'))
 $classes = Join-Path $run 'classes'
 $dex = Join-Path $run 'dex'
@@ -49,7 +53,6 @@ try {
     $signedApk = Join-Path $run 'signed.apk'
     $classJar = Join-Path $run 'classes.jar'
     $key = Join-Path $work 'telio-signing.p12'
-    $manifest = Join-Path $android 'AndroidManifest.xml'
     $res = Join-Path $android 'res'
     Invoke-Tool $aapt @('compile', '--dir', $res, '-o', $resources)
     Invoke-Tool $aapt @('link', '-I', $androidJar, '--manifest', $manifest, '--java', $run, '-o', $rawApk, $resources)
@@ -72,7 +75,7 @@ try {
     Invoke-Tool $zipalign @('-f', '4', $rawApk, $alignedApk)
     Invoke-Tool $apksigner @('sign', '--ks', $key, '--ks-pass', 'pass:android', '--ks-key-alias', 'telio', '--v4-signing-enabled', 'false', '--out', $signedApk, $alignedApk)
     Invoke-Tool $apksigner @('verify', '--verbose', $signedApk)
-    Copy-Item -LiteralPath $signedApk -Destination (Join-Path $dist 'Telio-Android.apk') -Force
+    Copy-Item -LiteralPath $signedApk -Destination $OutputApk -Force
 } finally {
     # The temporary directory is a direct child of the project's build directory.
     $resolvedWork = (Resolve-Path -LiteralPath $work).Path

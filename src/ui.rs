@@ -8,6 +8,7 @@ use crate::battery::{Reading, Sample};
 use crate::bluetooth::{
     Connection, Device, Failure, FindCommand, Snapshot, Status, paired_devices,
 };
+use crate::phone_update::PhoneUpdateStatus;
 use crate::protocol::{
     Accessory, BatteryDetails, Finder, PhoneInfo, Power, Ringer, Source, Telemetry,
 };
@@ -65,6 +66,7 @@ const MENU_CHECK_UPDATE: usize = 30;
 const MENU_UPDATE_OFF: usize = 31;
 const MENU_UPDATE_STABLE: usize = 32;
 const MENU_UPDATE_ROLLING: usize = 33;
+const MENU_UPDATE_PHONE: usize = 34;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -125,6 +127,8 @@ struct Widget {
     missing_phone: Cell<bool>,
     active_shortcut: Cell<Option<Shortcut>>,
     updates: Updater,
+    phone_requested: Cell<bool>,
+    phone_check_prompt: Cell<bool>,
 }
 
 impl Widget {
@@ -156,6 +160,7 @@ impl Widget {
                 route: 2,
                 headphones: true,
                 finder: Finder::Ready,
+                update: None,
                 accessories: [
                     Accessory::new("Kablosuz kulaklık", Some(64)),
                     Accessory::new("Saat", Some(82)),
@@ -207,6 +212,7 @@ impl Widget {
                 partial: false,
             }),
             failure: None,
+            apk_sending: false,
         }
     }
 }
@@ -300,6 +306,8 @@ fn open(demo: bool) -> Result<(), ()> {
             missing_phone: Cell::new(false),
             active_shortcut: Cell::new(None),
             updates: Updater::new(),
+            phone_requested: Cell::new(false),
+            phone_check_prompt: Cell::new(false),
         };
         let corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(
@@ -373,8 +381,19 @@ unsafe extern "system" fn window_proc(
             WM_TIMER if wparam == AGE_TIMER => sync(window, widget),
             WM_TIMER if wparam == FULLSCREEN_TIMER => fullscreen_tick(window, widget),
             WM_TIMER if wparam == UPDATE_TIMER => check_update(window, widget, false),
-            UPDATE_EVENT if widget.updates.take_manual() => update_prompt(window, widget),
-            UPDATE_EVENT => redraw(window),
+            UPDATE_EVENT => {
+                sync(window, widget);
+                if widget.phone_check_prompt.replace(false) {
+                    info(
+                        window,
+                        "Telefon güncellemesi",
+                        &phone_update_message(widget),
+                    );
+                }
+                if widget.updates.take_manual() {
+                    update_prompt(window, widget);
+                }
+            }
             WM_CLOSE => hide(window, widget),
             WM_HOTKEY if wparam == GLOBAL_KEY as usize => {
                 if IsWindowVisible(window) != 0 && IsIconic(window) == 0 {
@@ -725,7 +744,7 @@ fn update_prompt(window: HWND, widget: &Widget) {
         ResultState::Current => info(
             window,
             "Güncellemeler",
-            "Bu kanal için daha yeni bir Telio sürümü bulunamadı.",
+            "Bu kanalda daha yeni bir Windows sürümü bulunamadı. APK durumunu Telefon güncellemesi menüsünden görebilirsin.",
         ),
         ResultState::Failed(error) => info(window, "Güncelleme kontrolü", &error),
         ResultState::Ready { tag, .. } => {
@@ -763,6 +782,12 @@ fn append_update_menu(menu: HMENU, widget: &Widget, settings: Settings) {
             _ => (MF_STRING, w!("Güncellemeleri denetle")),
         };
         AppendMenuW(updates_menu, flags, MENU_CHECK_UPDATE, action);
+        AppendMenuW(
+            updates_menu,
+            MF_STRING,
+            MENU_UPDATE_PHONE,
+            w!("Telefon güncellemesi…"),
+        );
         AppendMenuW(updates_menu, MF_SEPARATOR, 0, null());
         for (channel, id, label) in [
             (Updates::Off, MENU_UPDATE_OFF, w!("Otomatik denetim kapalı")),
@@ -799,6 +824,7 @@ fn append_update_menu(menu: HMENU, widget: &Widget, settings: Settings) {
 
 fn sync(window: HWND, widget: &Widget) {
     let now = Instant::now();
+    offer_phone_update(widget);
     let view = widget.snapshot(now, false);
     let stale = view.status != Status::Live && view.latest.is_some();
     if stale && !widget.age_timer.get() {
@@ -855,6 +881,94 @@ fn sync(window: HWND, widget: &Widget) {
     }
     if unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 } {
         redraw(window);
+    }
+}
+
+fn offer_phone_update(widget: &Widget) {
+    let manual = widget.phone_requested.get();
+    let channel = widget.settings.get().updates;
+    if widget.demo.get() || (!manual && channel == Updates::Off) {
+        return;
+    }
+    if let Some(package) = widget.updates.phone(channel)
+        && widget.connection.offer_apk(package, manual)
+    {
+        widget.phone_requested.set(false);
+    }
+}
+
+fn phone_update_message(widget: &Widget) -> String {
+    if widget.demo.get() {
+        return "Telefon güncellemesi için eşleştirilmiş telefonunu seç.".into();
+    }
+    let current = widget.snapshot(Instant::now(), false);
+    if current.apk_sending {
+        return "APK Bluetooth üzerinden telefona gönderiliyor.".into();
+    }
+    let phone = current.latest.and_then(|reading| reading.data.phone.update);
+    if current.status == Status::Live && phone.is_none() {
+        return "Telefondaki bu sürüm güncelleme almayı desteklemiyor. Güncelleyiciyi içeren APK’yı bir kez elle kur.".into();
+    }
+    if current.status == Status::Live
+        && let Some(phone) = phone
+    {
+        match phone.status {
+            PhoneUpdateStatus::Receiving => return "Telefon APK’yı alıyor.".into(),
+            PhoneUpdateStatus::Ready => return "APK telefonda hazır. Android’deki Telio bildiriminden Güncelle’ye basabilirsin.".into(),
+            PhoneUpdateStatus::Rejected => return "Telefon paketi kabul etmedi. Telio sürümünü kontrol edip birkaç saniye sonra tekrar dene.".into(),
+            PhoneUpdateStatus::Idle => (),
+        }
+    }
+    if let Some(package) = widget.updates.phone(widget.settings.get().updates) {
+        if current.status == Status::Live
+            && phone.is_some_and(|phone| phone.installed >= package.version)
+        {
+            return "Telefonda bu kanalın güncel APK’sı kurulu.".into();
+        }
+        return format!(
+            "{} APK’sı doğrulandı. Uyumlu ve eşleştirilmiş telefon bağlandığında aktarılacak.",
+            package.tag
+        );
+    }
+    if let Some(error) = widget.updates.phone_error() {
+        return error;
+    }
+    "Bu kanalda indirilebilir bir Android APK’sı bulunamadı.".into()
+}
+
+fn request_phone_update(window: HWND, widget: &Widget) {
+    let view = widget.snapshot(Instant::now(), false);
+    let phone = view.latest.and_then(|reading| reading.data.phone.update);
+    if widget.demo.get() || (view.status == Status::Live && phone.is_none()) {
+        info(
+            window,
+            "Telefon güncellemesi",
+            &phone_update_message(widget),
+        );
+        return;
+    }
+    widget.phone_requested.set(true);
+    if let Some(package) = widget.updates.phone(widget.settings.get().updates) {
+        if view.status == Status::Live
+            && phone.is_some_and(|phone| {
+                phone.installed >= package.version
+                    || (phone.status == PhoneUpdateStatus::Ready
+                        && phone
+                            .candidate
+                            .is_some_and(|candidate| candidate >= package.version))
+            })
+        {
+            widget.phone_requested.set(false);
+        }
+        sync(window, widget);
+        info(
+            window,
+            "Telefon güncellemesi",
+            &phone_update_message(widget),
+        );
+    } else {
+        widget.phone_check_prompt.set(true);
+        check_update(window, widget, false);
     }
 }
 
@@ -1175,6 +1289,7 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                     },
                 );
             }
+            MENU_UPDATE_PHONE => request_phone_update(window, widget),
             MENU_CHECK_UPDATE => {
                 if matches!(widget.updates.state(), ResultState::Ready { .. }) {
                     update_prompt(window, widget);
