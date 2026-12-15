@@ -122,20 +122,30 @@ impl Tray {
         icon.uFlags = NIF_INFO;
         icon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
         let (title, level) = match notice {
-            Notice::Low(level) => (t("Telio · Düşük pil", "Telio · Low battery"), level),
+            Notice::Low(level) => (t("Telio · Düşük pil", "Telio · Low battery"), Some(level)),
             Notice::Target(level) => (
                 t("Telio · Şarj hedefi doldu", "Telio · Charge target reached"),
-                level,
+                Some(level),
             ),
+            Notice::VolumeRejected => (t("Telio · Telefon sesi", "Telio · Phone volume"), None),
         };
         copy_utf16(title, &mut icon.szInfoTitle);
-        copy_utf16(
-            &tf!(
-                "Pil seviyesi %{level} · {name}",
-                "Battery level {level}% · {name}"
-            ),
-            &mut icon.szInfo,
+        let message = level.map_or_else(
+            || {
+                t(
+                    "Android ses değişikliğine izin vermedi.",
+                    "Android did not allow the volume change.",
+                )
+                .into()
+            },
+            |level| {
+                tf!(
+                    "Pil seviyesi %{level} · {name}",
+                    "Battery level {level}% · {name}"
+                )
+            },
         );
+        copy_utf16(&message, &mut icon.szInfo);
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &icon);
         }

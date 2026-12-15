@@ -83,6 +83,7 @@ pub enum Status {
 pub enum Notice {
     Low(u8),
     Target(u8),
+    VolumeRejected,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,6 +100,11 @@ pub enum FindCommand {
     Stop,
 }
 
+struct VolumeCommand {
+    stream: u8,
+    percent: u8,
+}
+
 #[derive(Default)]
 struct Link {
     device: Option<Device>,
@@ -110,6 +116,8 @@ struct Link {
     charging: Charging,
     failure: Option<Failure>,
     find: Option<FindCommand>,
+    volume: Option<VolumeCommand>,
+    volume_rejected: bool,
     apk: Option<PhonePackage>,
     apk_sending: bool,
     last_apk: Option<(ReleaseVersion, Instant)>,
@@ -121,6 +129,7 @@ pub struct Snapshot {
     pub latest: Option<Reading>,
     pub graph: Vec<Sample>,
     pub summary: Option<ChargeSummary>,
+    pub remaining_minutes: Option<u16>,
     pub failure: Option<Failure>,
     pub apk_sending: bool,
 }
@@ -159,6 +168,8 @@ impl Connection {
         }
         link.failure = None;
         link.find = None;
+        link.volume = None;
+        link.volume_rejected = false;
         link.apk = None;
         link.apk_sending = false;
         link.last_apk = None;
@@ -184,6 +195,13 @@ impl Connection {
                 Vec::new()
             },
             summary: link.charging.summary,
+            remaining_minutes: (link.status == Status::Live)
+                .then(|| {
+                    link.history
+                        .latest
+                        .and_then(|reading| link.charging.remaining_minutes(reading))
+                })
+                .flatten(),
             failure: link.failure,
             apk_sending: link.apk_sending || link.apk.is_some(),
         }
@@ -228,7 +246,29 @@ impl Connection {
     }
 
     pub fn take_alert(&self) -> Option<Notice> {
-        self.link.lock().unwrap().pending_alert.take()
+        let mut link = self.link.lock().unwrap();
+        link.pending_alert
+            .take()
+            .or_else(|| std::mem::take(&mut link.volume_rejected).then_some(Notice::VolumeRejected))
+    }
+
+    pub fn set_volume(&self, stream: u8, percent: u8) -> bool {
+        let mut link = self.link.lock().unwrap();
+        if stream >= 4
+            || percent > 100
+            || link.status != Status::Live
+            || link.volume.is_some()
+            || link.apk_sending
+            || link.apk.is_some()
+            || !link
+                .history
+                .latest
+                .is_some_and(|reading| reading.data.phone.volume_control)
+        {
+            return false;
+        }
+        link.volume = Some(VolumeCommand { stream, percent });
+        true
     }
 
     pub fn offer_apk(&self, package: PhonePackage, retry: bool) -> bool {
@@ -265,6 +305,7 @@ impl Connection {
                 link.history.interrupt();
                 link.charging.interrupt();
                 link.find = None;
+                link.volume = None;
                 link.apk = None;
                 link.apk_sending = false;
                 link.last_apk = None;
@@ -280,18 +321,25 @@ impl Connection {
         if link.generation != generation {
             return;
         }
+        let previous_eta = link
+            .history
+            .latest
+            .and_then(|previous| link.charging.remaining_minutes(previous));
         let changed = link.history.record(reading);
         let arrived = link.status != Status::Live;
         link.status = Status::Live;
         link.failure = None;
         let low = link.alert.observe(reading.data).map(Notice::Low);
         let target = link.charging.observe(reading).map(Notice::Target);
+        let eta_changed = previous_eta != link.charging.remaining_minutes(reading);
+        let volume_rejected = reading.data.phone.volume_rejected;
+        link.volume_rejected |= volume_rejected;
         let alert = low.or(target);
         if alert.is_some() {
             link.pending_alert = alert;
         }
         drop(link);
-        if changed || arrived || alert.is_some() {
+        if changed || arrived || alert.is_some() || eta_changed || volume_rejected {
             notify();
         }
     }
@@ -318,27 +366,38 @@ impl Connection {
         let mut apk = None::<ApkTransfer>;
         let mut last_progress = Instant::now();
         while self.current(generation) && last_packet.elapsed() < STALE_AFTER {
-            let (command, package) = {
+            let (command, volume, package) = {
                 let mut link = self.link.lock().unwrap();
                 if link.generation != generation {
                     break;
                 }
                 if apk.is_some() {
-                    (None, None)
+                    (None, None, None)
                 } else {
                     let command = link.find.take();
+                    let volume = link.volume.take();
                     let package = link.apk.take();
                     if let Some(package) = &package {
                         link.last_apk = Some((package.version, Instant::now()));
                         link.apk_sending = true;
                     }
-                    (command, package)
+                    (command, volume, package)
                 }
             };
-            if let Some(command) = command
-                && socket.send_command(command).is_err()
-            {
-                break;
+            if let Some(command) = command {
+                let wire = match command {
+                    FindCommand::Play => b"TELIO/FIND\n".as_slice(),
+                    FindCommand::Stop => b"TELIO/SILENCE\n".as_slice(),
+                };
+                if socket.send_command(wire).is_err() {
+                    break;
+                }
+            }
+            if let Some(volume) = volume {
+                let wire = format!("TELIO/VOLUME|{}|{}\n", volume.stream, volume.percent);
+                if socket.send_command(wire.as_bytes()).is_err() {
+                    break;
+                }
             }
             if let Some(package) = package {
                 apk = ApkTransfer::open(&package).ok();
@@ -573,11 +632,7 @@ impl Socket {
         Ok(check(unsafe { send(self.0, bytes.as_ptr(), bytes.len() as i32, 0) })? as usize)
     }
 
-    fn send_command(&self, command: FindCommand) -> io::Result<()> {
-        let mut bytes = match command {
-            FindCommand::Play => b"TELIO/FIND\n".as_slice(),
-            FindCommand::Stop => b"TELIO/SILENCE\n".as_slice(),
-        };
+    fn send_command(&self, mut bytes: &[u8]) -> io::Result<()> {
         let started = Instant::now();
         while !bytes.is_empty() && started.elapsed() < Duration::from_secs(2) {
             let mut ready = self.set();

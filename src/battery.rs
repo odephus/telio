@@ -175,6 +175,13 @@ pub struct ChargeSummary {
     pub partial: bool,
 }
 
+struct ChargeRate {
+    start: Instant,
+    initial_level: u8,
+    latest_level: u8,
+    source: Option<Source>,
+}
+
 #[derive(Default)]
 pub struct Charging {
     state: Option<bool>,
@@ -182,6 +189,7 @@ pub struct Charging {
     pub summary: Option<ChargeSummary>,
     target: Option<u8>,
     notified: bool,
+    rate: Option<ChargeRate>,
 }
 
 impl Charging {
@@ -201,9 +209,55 @@ impl Charging {
     pub fn interrupt(&mut self) {
         self.session = None;
         self.state = None;
+        self.rate = None;
+    }
+
+    pub fn remaining_minutes(&self, reading: Reading) -> Option<u16> {
+        let level = reading.data.battery?;
+        if reading.data.power != Some(Power::Charging) || level >= 100 {
+            return None;
+        }
+        if let Some(minutes) = reading.data.details.remaining_minutes {
+            return Some(minutes);
+        }
+        let rate = self.rate.as_ref()?;
+        let gained = level.saturating_sub(rate.initial_level);
+        let elapsed = reading.at.duration_since(rate.start).as_secs();
+        if gained < 2 || elapsed < 120 {
+            return None;
+        }
+        let seconds = elapsed.saturating_mul(u64::from(100 - level)) / u64::from(gained);
+        let minutes = seconds.div_ceil(60).max(1);
+        (minutes <= 1440).then_some(minutes as u16)
+    }
+
+    fn observe_rate(&mut self, reading: Reading) {
+        let Some(level) = reading.data.battery.filter(|&level| level < 100) else {
+            self.rate = None;
+            return;
+        };
+        if reading.data.power != Some(Power::Charging) {
+            self.rate = None;
+            return;
+        }
+        let source = reading.data.details.source;
+        if let Some(rate) = &mut self.rate
+            && rate.source == source
+            && level >= rate.latest_level
+        {
+            rate.latest_level = level;
+        } else {
+            self.rate = Some(ChargeRate {
+                start: reading.at,
+                initial_level: level,
+                latest_level: level,
+                source,
+            });
+        }
     }
 
     pub fn observe(&mut self, reading: Reading) -> Option<u8> {
+        self.observe_rate(reading);
         let (Some(plugged), Some(level)) = (reading.data.plugged(), reading.data.battery) else {
             return None;
         };
@@ -299,6 +353,37 @@ mod tests {
         assert_eq!(graph.len(), 3);
         assert_eq!(graph[1].event, Some(Event::Disconnected));
         assert!(graph[2].starts_segment);
+    }
+
+    #[test]
+    fn estimate_prefers_android_and_waits_for_a_continuous_charging_sample() {
+        let start = Instant::now();
+        let mut charging = Charging::default();
+        let at = |minutes: u64, level| Reading {
+            at: start + Duration::from_secs(minutes * 60),
+            data: data(level, Power::Charging),
+        };
+        charging.observe(at(0, 60));
+        charging.observe(at(2, 61));
+        assert_eq!(charging.remaining_minutes(at(2, 61)), None);
+
+        let reading = at(4, 64);
+        charging.observe(reading);
+        assert_eq!(charging.remaining_minutes(reading), Some(36));
+
+        let mut system_estimate = reading;
+        system_estimate.data.details.remaining_minutes = Some(49);
+        assert_eq!(charging.remaining_minutes(system_estimate), Some(49));
+
+        let mut changed_source = at(5, 65);
+        changed_source.data.details.source = Some(Source::Wireless);
+        charging.observe(changed_source);
+        assert_eq!(charging.remaining_minutes(changed_source), None);
+        charging.interrupt();
+        assert_eq!(charging.remaining_minutes(at(9, 67)), None);
+
+        system_estimate.data.power = Some(Power::Plugged);
+        assert_eq!(charging.remaining_minutes(system_estimate), None);
     }
 
     #[test]

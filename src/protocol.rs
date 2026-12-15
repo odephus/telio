@@ -67,6 +67,8 @@ pub struct PhoneInfo {
     pub finder: Finder,
     pub accessories: [Accessory; 4],
     pub update: Option<PhoneUpdate>,
+    pub volume_control: bool,
+    pub volume_rejected: bool,
 }
 
 impl PhoneInfo {
@@ -106,6 +108,7 @@ impl PhoneInfo {
 pub struct BatteryDetails {
     pub temperature: Option<i16>,
     pub source: Option<Source>,
+    pub remaining_minutes: Option<u16>,
 }
 
 impl BatteryDetails {
@@ -133,6 +136,7 @@ impl BatteryDetails {
         Some(Self {
             temperature,
             source,
+            remaining_minutes: None,
         })
     }
 }
@@ -249,15 +253,34 @@ impl Framer {
             };
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if let Some(extension) = line.strip_prefix(b"TELIO/P|") {
-                self.details = BatteryDetails::parse(extension).unwrap_or_default();
+                self.details = BatteryDetails {
+                    remaining_minutes: self.details.remaining_minutes,
+                    ..BatteryDetails::parse(extension).unwrap_or_default()
+                };
                 return None;
             }
             if let Some(extension) = line.strip_prefix(b"TELIO/I|") {
-                self.phone = PhoneInfo::parse(extension).unwrap_or_default();
+                self.phone = PhoneInfo {
+                    volume_control: self.phone.volume_control,
+                    volume_rejected: self.phone.volume_rejected,
+                    ..PhoneInfo::parse(extension).unwrap_or_default()
+                };
                 return None;
             }
             if let Some(extension) = line.strip_prefix(b"TELIO/U|") {
                 self.phone.update = PhoneUpdate::parse(extension);
+                return None;
+            }
+            if let Some(extension) = line.strip_prefix(b"TELIO/E|") {
+                self.details.remaining_minutes = std::str::from_utf8(extension)
+                    .ok()
+                    .and_then(|minutes| minutes.parse().ok())
+                    .filter(|minutes| (1..=1440).contains(minutes));
+                return None;
+            }
+            if let Some(extension) = line.strip_prefix(b"TELIO/V|") {
+                self.phone.volume_control = matches!(extension, b"1|0" | b"1|1");
+                self.phone.volume_rejected = matches!(extension, b"0|1" | b"1|1");
                 return None;
             }
             if let Some(extension) = line.strip_prefix(b"TELIO/A|") {
@@ -340,7 +363,8 @@ mod tests {
             frames[0].details,
             BatteryDetails {
                 temperature: Some(-42),
-                source: Some(Source::Wireless)
+                source: Some(Source::Wireless),
+                remaining_minutes: None,
             }
         );
         assert_eq!(frames[1].details, BatteryDetails::default());
@@ -377,6 +401,24 @@ mod tests {
         assert_eq!(update.status, crate::phone_update::PhoneUpdateStatus::Ready);
         assert_eq!(readings[0].battery, Some(76));
         assert!(readings[1].phone.update.is_none());
+    }
+
+    #[test]
+    fn charge_estimate_and_volume_permission_are_optional_per_reading() {
+        let mut framer = Framer::default();
+        let stream = b"TELIO/V|1|0\nTELIO/E|72\nTELIO/I|1|2|2|1|1\nTELIO/P|310|1\nTELIO/1|76|1|0|1|0|1|2|3|4\nTELIO/V|0|1\nTELIO/E|2000\nTELIO/1|76|1|0|1|0|1|2|3|4\nTELIO/1|75|0|0|1|0|1|2|3|4\n";
+        let readings: Vec<_> = stream
+            .iter()
+            .filter_map(|&byte| framer.push(byte))
+            .collect();
+        assert_eq!(readings.len(), 3);
+        assert_eq!(readings[0].details.remaining_minutes, Some(72));
+        assert!(readings[0].phone.volume_control);
+        assert!(!readings[0].phone.volume_rejected);
+        assert_eq!(readings[1].details.remaining_minutes, None);
+        assert!(!readings[1].phone.volume_control);
+        assert!(readings[1].phone.volume_rejected);
+        assert_eq!(readings[2].phone, PhoneInfo::default());
     }
 
     #[test]

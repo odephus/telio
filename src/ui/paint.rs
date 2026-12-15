@@ -1,6 +1,9 @@
 use super::language::{is_english, t, tf};
 use super::settings::MiniLine;
-use super::{Action, Widget, power_label, reading_age, scale, status_label, wide};
+use super::{
+    Action, Widget, charge_eta_label, power_label, reading_age, scale, status_label, volume_labels,
+    wide,
+};
 use crate::battery::{Event, HISTORY_WINDOW, Sample};
 use crate::bluetooth::Status;
 use crate::protocol::{PhoneInfo, Power, Ringer, Source, Telemetry};
@@ -228,18 +231,18 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
         if data.is_some() { BLUE } else { MUTED },
         DT_CENTER,
     );
+    if view.status == Status::Live
+        && data.is_some_and(|reading| reading.power == Some(Power::Charging))
+    {
+        let estimate = view.remaining_minutes.map_or_else(
+            || t("Süre hesaplanıyor…", "Estimating time…").into(),
+            charge_eta_label,
+        );
+        canvas.text([197, 170, 343, 185], &estimate, Font::Small, MINT, DT_RIGHT);
+    }
 
     let volumes = data.map_or([None; 4], |value| value.volumes);
-    for (index, (label, level)) in [
-        t("Medya", "Media"),
-        t("Zil", "Ringtone"),
-        t("Bildirim", "Notifications"),
-        t("Alarm", "Alarm"),
-    ]
-    .into_iter()
-    .zip(volumes)
-    .enumerate()
-    {
+    for (index, (label, level)) in volume_labels().into_iter().zip(volumes).enumerate() {
         let x = [20, 195][index % 2];
         let y = [234, 297][index / 2];
         canvas.round([x, y, x + 165, y + 55], 11, SURFACE, Some(EDGE));

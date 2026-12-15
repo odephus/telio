@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="allow_volume">Bu bilgisayar ses seviyelerini değiştirebilsin</string>
+    <string name="file_transfer">Bluetooth dosya aktarımı</string>
+    <string name="file_transfer_help">Telefondan gönderirken önce PC’de Telio’nun Bluetooth dosya aktarımı ekranından Dosya al seçeneğini seç. Buradan dosyayı seçip Bluetooth ile bilgisayarına gönder. Telefona gönderirken Windows’tan aktarımı başlat ve telefondaki Bluetooth bildirimini onayla.</string>
+    <string name="choose_transfer_file">Gönderilecek dosyayı seç</string>
+    <string name="choose_bluetooth_share">Göndermek için Bluetooth’u seç</string>
+    <string name="file_transfer_unavailable">Bu cihazda dosya seçme veya paylaşma açılamadı.</string>
     <string name="language">Dil</string>
     <string name="language_system">Sistem dili</string>
     <string name="description">Telefon durumunu Bluetooth ile bilgisayarında gör.</string>

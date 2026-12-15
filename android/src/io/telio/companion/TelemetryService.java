@@ -210,10 +210,15 @@ public final class TelemetryService extends Service {
                 OutputStream output = socket.getOutputStream();
                 AndroidUpdate updates = AndroidUpdate.get(TelemetryService.this);
                 PhoneStatus phone = new PhoneStatus(TelemetryService.this);
-                commands = new Thread(() -> commands(socket, updates), "telio-bluetooth-input");
+                VolumeControl volume = new VolumeControl(TelemetryService.this);
+                commands = new Thread(() -> commands(socket, updates, volume), "telio-bluetooth-input");
                 commands.start();
                 status(R.string.sharing_connected);
                 while (!stopping) {
+                    // Older widgets clear pending status fields when they see an unfamiliar line.
+                    output.write(volume.wireStatus().getBytes(StandardCharsets.US_ASCII));
+                    String estimate = telemetry.chargeEstimate();
+                    if (!estimate.isEmpty()) output.write(estimate.getBytes(StandardCharsets.US_ASCII));
                     output.write(phone.read(finder.status()).getBytes(StandardCharsets.US_ASCII));
                     output.write(accessories.read().getBytes(StandardCharsets.UTF_8));
                     output.write(updates.wireStatus().getBytes(StandardCharsets.US_ASCII));
@@ -236,7 +241,7 @@ public final class TelemetryService extends Service {
             }
         }
 
-        private void commands(BluetoothSocket socket, AndroidUpdate updates) {
+        private void commands(BluetoothSocket socket, AndroidUpdate updates, VolumeControl volume) {
             try (InputStream input = new BufferedInputStream(socket.getInputStream(), 4096)) {
                 StringBuilder line = new StringBuilder(128);
                 int next;
@@ -246,6 +251,7 @@ public final class TelemetryService extends Service {
                         if ("TELIO/FIND".contentEquals(line)) finder.play();
                         else if ("TELIO/SILENCE".contentEquals(line)) finder.stop();
                         else if (line.indexOf("TELIO/APK|") == 0) updates.receive(ApkWire.parse(line.toString()), input);
+                        else if (line.indexOf("TELIO/VOLUME|") == 0) volume.handle(line.toString());
                         line.setLength(0);
                     } else if (line.length() < 128 && next >= 32 && next <= 126) {
                         line.append((char)next);

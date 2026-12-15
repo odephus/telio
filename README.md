@@ -21,6 +21,12 @@ Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm 
 - Global kısayol varsayılan olarak `Ctrl+Alt+T` ve menüden değiştirilebilir. Widget aynı ekrandaki tam ekran uygulamaların arkasına çekilir ve tam ekran kapanınca geri gelir. **Bağlantı teşhisi** eşleştirme, Bluetooth bağlantısı ve veri aşamalarını gösterir.
 - **Dil / Language** menüsü Windows ve Android’de Türkçe, İngilizce veya sistem dilini seçer.
 - Telefonu çaldırmak için Android’de **Bu bilgisayar telefonu çaldırabilsin** seçeneğini aç. Windows menüsünden **Telefonu çaldır** seçeneği, bağlı telefonda on saniyelik bir ses başlatır. Sesi telefondaki Telio’dan, Telio bildiriminden veya Windows’tan **Evet, buldum** ile durdurabilirsin. Sessiz mod ve Rahatsız Etmeyin durumu dikkate alınır.
+- 1.4.0 deneme sürümünde pil kartı şarjın dolmasına kalan tahmini süreyi gösterir. Telio, Android’in tahminini kullanır. Telefon tahmin veremediğinde yeterli şarj ölçümü toplandıktan sonra süreyi hesaplar.
+- Android Telio’da **Bu bilgisayar ses seviyelerini değiştirebilsin** seçeneğini aç. Windows Telio’da **Telefon sesi** menüsünden medya, zil, bildirim veya alarm seviyesini gir. Android, yüzdeyi cihazın ses kademesine yuvarlar ve Rahatsız Etmeyin kurallarını uygular.
+
+### Bluetooth dosya aktarımı
+
+1.4.0 deneme sürümünde Telio menüsünden **Bluetooth dosya aktarımı** ekranını aç. Bilgisayardan telefona göndermek için Windows ekranında **Dosya gönder** seçeneğini kullan ve telefondaki aktarımı onayla. Telefondan bilgisayara göndermek için önce Windows ekranında **Dosya al** seçeneğini aç. Ardından Android Telio’dan dosyayı seç, Android’in paylaşım ekranında **Bluetooth**’u seç ve eşleştirdiğin bilgisayarı belirt. İki yönde de sistemin yerleşik Bluetooth dosya aktarımı kullanılır.
 
 ## Uyumluluk
 

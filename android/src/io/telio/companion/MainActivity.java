@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -31,6 +32,7 @@ import java.util.List;
 public final class MainActivity extends Activity {
     private static final int CONNECT_PERMISSION = 1;
     private static final int NOTIFICATION_PERMISSION = 2;
+    private static final int PICK_TRANSFER_FILE = 3;
     private static final int BACKGROUND = Color.rgb(12, 17, 27);
     private static final int SURFACE = Color.rgb(22, 31, 47);
     private static final int TEXT = Color.rgb(237, 243, 252);
@@ -41,6 +43,7 @@ public final class MainActivity extends Activity {
     private Button pick;
     private Button share;
     private Button found;
+    private Switch allowVolume;
     private final Runnable refresh = this::refresh;
     private AndroidUpdate updates;
     private TextView updateStatus;
@@ -120,6 +123,16 @@ public final class MainActivity extends Activity {
         found.setOnClickListener(view -> TelemetryService.stopFinder());
         found.setVisibility(TelemetryService.isFinding() ? View.VISIBLE : View.GONE);
         add(content, found, 4);
+        allowVolume = new Switch(this);
+        allowVolume.setText(R.string.allow_volume);
+        allowVolume.setTextColor(TEXT);
+        allowVolume.setChecked(preferences.getBoolean(VolumeControl.ALLOWED, false));
+        allowVolume.setOnCheckedChangeListener((button, enabled) ->
+            preferences.edit().putBoolean(VolumeControl.ALLOWED, enabled).apply());
+        add(content, allowVolume, 14);
+        Button files = button(getString(R.string.file_transfer), SURFACE, MINT);
+        files.setOnClickListener(view -> chooseFileTransfer());
+        add(content, files, 12);
         add(content, label(getString(R.string.updates), 15, TEXT, true), 22);
         updateStatus = label("", 14, MUTED, false);
         updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -225,6 +238,36 @@ public final class MainActivity extends Activity {
             }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
+    private void chooseFileTransfer() {
+        new AlertDialog.Builder(this).setTitle(R.string.file_transfer)
+            .setMessage(R.string.file_transfer_help)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.choose_transfer_file, (dialog, which) -> {
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                        .addCategory(Intent.CATEGORY_OPENABLE), PICK_TRANSFER_FILE);
+                } catch (ActivityNotFoundException failure) {
+                    showMessage(R.string.file_transfer, R.string.file_transfer_unavailable, false);
+                }
+            }).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_TRANSFER_FILE || result != RESULT_OK || data == null) return;
+        Uri file = data.getData();
+        if (file == null || !"content".equals(file.getScheme())) return;
+        try {
+            String type = getContentResolver().getType(file);
+            Intent share = new Intent(Intent.ACTION_SEND).setType(type == null ? "application/octet-stream" : type)
+                .putExtra(Intent.EXTRA_STREAM, file).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            share.setClipData(ClipData.newRawUri("", file));
+            startActivity(Intent.createChooser(share, getString(R.string.choose_bluetooth_share)));
+        } catch (ActivityNotFoundException | SecurityException failure) {
+            showMessage(R.string.file_transfer, R.string.file_transfer_unavailable, false);
+        }
+    }
+
     private void chooseComputer() {
         if (!connectAllowed()) {
             requestPermissions(new String[] {Manifest.permission.BLUETOOTH_CONNECT}, CONNECT_PERMISSION);
@@ -250,8 +293,12 @@ public final class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this).setTitle(R.string.choose_windows_pc)
             .setSingleChoiceItems(labels, selected, (dialog, index) -> {
-                getSharedPreferences(TelemetryService.PREFERENCES, MODE_PRIVATE).edit()
-                    .putString(TelemetryService.COMPUTER, devices.get(index).getAddress()).apply();
+                String address = devices.get(index).getAddress();
+                if (!address.equals(selectedAddress())) {
+                    getSharedPreferences(TelemetryService.PREFERENCES, MODE_PRIVATE).edit()
+                        .putString(TelemetryService.COMPUTER, address).remove(VolumeControl.ALLOWED).apply();
+                    allowVolume.setChecked(false);
+                }
                 dialog.dismiss();
                 refresh();
             }).setNegativeButton(android.R.string.cancel, null).show();
@@ -306,6 +353,7 @@ public final class MainActivity extends Activity {
         BluetoothDevice selected = selectedDevice();
         pick.setText(selected == null ? getString(R.string.choose_pc) : deviceName(selected) + "  ▾");
         pick.setEnabled(!running);
+        allowVolume.setEnabled(selected != null);
         share.setText(running ? R.string.stop_sharing : R.string.start_sharing);
     }
 

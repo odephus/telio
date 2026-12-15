@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="allow_volume">Allow this PC to change sound levels</string>
+    <string name="file_transfer">Bluetooth file transfer</string>
+    <string name="file_transfer_help">To send to Windows, choose Receive files in Telio’s Bluetooth file transfer window on your PC. Then pick a file here, choose Bluetooth and select your PC. To receive on Android, send from Windows and accept the incoming Bluetooth transfer on your phone.</string>
+    <string name="choose_transfer_file">Choose a file to send</string>
+    <string name="choose_bluetooth_share">Choose Bluetooth to send</string>
+    <string name="file_transfer_unavailable">File selection or sharing is unavailable on this device.</string>
     <string name="language">Language</string>
     <string name="language_system">System language</string>
     <string name="description">View your phone status on your PC over Bluetooth.</string>

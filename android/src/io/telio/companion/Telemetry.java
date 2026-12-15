@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.os.PowerManager;
 import java.nio.charset.StandardCharsets;
 
@@ -14,6 +15,7 @@ final class Telemetry {
     private final AudioManager audio;
     private final NotificationManager notifications;
     private final PowerManager power;
+    private final BatteryManager batteryManager;
     private final IntentFilter batteryFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
 
     Telemetry(Context context) {
@@ -21,6 +23,7 @@ final class Telemetry {
         audio = context.getSystemService(AudioManager.class);
         notifications = context.getSystemService(NotificationManager.class);
         power = context.getSystemService(PowerManager.class);
+        batteryManager = context.getSystemService(BatteryManager.class);
     }
 
     byte[] read() {
@@ -51,6 +54,14 @@ final class Telemetry {
         return encode(level, state, temperature, source, power != null && power.isPowerSaveMode(), ringer, dnd(),
                       volume(AudioManager.STREAM_MUSIC), volume(AudioManager.STREAM_RING),
                       volume(AudioManager.STREAM_NOTIFICATION), volume(AudioManager.STREAM_ALARM));
+    }
+
+    String chargeEstimate() {
+        if (Build.VERSION.SDK_INT >= 28 && batteryManager != null) {
+            long millis = batteryManager.computeChargeTimeRemaining();
+            if (millis > 0 && millis <= 86_400_000) return "TELIO/E|" + (millis + 59_999) / 60_000 + "\n";
+        }
+        return "";
     }
 
     private int dnd() {

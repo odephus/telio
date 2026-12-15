@@ -25,6 +25,7 @@ use updates::{ResultState, Updater};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::{Dwm::*, Gdi::*};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::UI::{
     HiDpi::*,
     Input::KeyboardAndMouse::*,
@@ -66,6 +67,7 @@ const MENU_DIAGNOSTICS: usize = 15;
 const MENU_ACCESSORIES: usize = 16;
 const MENU_FORGET: usize = 17;
 const MENU_START_IN_TRAY: usize = 18;
+const MENU_FILE_TRANSFER: usize = 19;
 const MENU_MINI_BASE: usize = 20;
 const MENU_CHECK_UPDATE: usize = 30;
 const MENU_UPDATE_OFF: usize = 31;
@@ -73,6 +75,7 @@ const MENU_UPDATE_STABLE: usize = 32;
 const MENU_UPDATE_ROLLING: usize = 33;
 const MENU_UPDATE_PHONE: usize = 34;
 const MENU_LANGUAGE_BASE: usize = 40;
+const MENU_VOLUME_BASE: usize = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -161,6 +164,7 @@ impl Widget {
             details: BatteryDetails {
                 temperature: Some(315),
                 source: Some(Source::Usb),
+                remaining_minutes: Some(41),
             },
             power: Some(Power::Charging),
             saver: false,
@@ -174,6 +178,8 @@ impl Widget {
                 headphones: true,
                 finder: Finder::Ready,
                 update: None,
+                volume_control: false,
+                volume_rejected: false,
                 accessories: [
                     Accessory::new(t("Kablosuz kulaklık", "Wireless headphones"), Some(64)),
                     Accessory::new(t("Saat", "Watch"), Some(82)),
@@ -224,6 +230,7 @@ impl Widget {
                 end: 81,
                 partial: false,
             }),
+            remaining_minutes: data.details.remaining_minutes,
             failure: None,
             apk_sending: false,
         }
@@ -1121,7 +1128,10 @@ fn sync(window: HWND, widget: &Widget) {
             } else {
                 power_label(Some(reading.data)).into()
             };
-            format!("Telio · {battery} · {status}\n{name}")
+            let estimate = view.remaining_minutes.map_or_else(String::new, |minutes| {
+                format!(" · {}", charge_eta_label(minutes))
+            });
+            format!("Telio · {battery} · {status}{estimate}\n{name}")
         }
         None => format!("Telio · {}\n{name}", status_label(view.status)),
     };
@@ -1317,6 +1327,12 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
             MENU_SETTINGS,
             wide(t("Bluetooth ayarları…", "Bluetooth settings…")).as_ptr(),
         );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_FILE_TRANSFER,
+            wide(t("Bluetooth dosya aktarımı…", "Bluetooth file transfer…")).as_ptr(),
+        );
         if active.is_some() {
             AppendMenuW(
                 menu,
@@ -1339,6 +1355,7 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                 wide(t("Hatırlanan telefonu unut", "Forget remembered phone")).as_ptr(),
             );
         }
+        append_volume_menu(menu, &view);
         let finder = view
             .latest
             .map_or(Finder::Disabled, |reading| reading.data.phone.finder);
@@ -1547,6 +1564,7 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                     SW_SHOWNORMAL,
                 );
             }
+            MENU_FILE_TRANSFER => open_file_transfer(window),
             MENU_DISCONNECT => widget.connection.select(None),
             MENU_PIN => activate(window, widget, Action::Pin),
             MENU_LAYOUT => {
@@ -1636,6 +1654,9 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
                 let mut settings = widget.settings.get();
                 settings.start_in_tray = !settings.start_in_tray;
                 widget.save(settings);
+            }
+            id if (MENU_VOLUME_BASE..MENU_VOLUME_BASE + 4).contains(&id) => {
+                choose_phone_volume(window, widget, &view, id - MENU_VOLUME_BASE);
             }
             MENU_FORGET => {
                 let mut settings = widget.settings.get();
@@ -1734,6 +1755,155 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
         if IsWindow(window) != 0 {
             sync(window, widget);
         }
+    }
+}
+
+fn volume_labels() -> [&'static str; 4] {
+    [
+        t("Medya", "Media"),
+        t("Zil", "Ringtone"),
+        t("Bildirim", "Notifications"),
+        t("Alarm", "Alarm"),
+    ]
+}
+
+fn append_volume_menu(menu: HMENU, view: &Snapshot) {
+    let Some(reading) = view.latest.filter(|_| view.status == Status::Live) else {
+        return;
+    };
+    unsafe {
+        if !reading.data.phone.volume_control || view.apk_sending {
+            let label = if view.apk_sending {
+                t(
+                    "Telefon sesi · APK aktarılıyor",
+                    "Phone volume · APK transfer in progress",
+                )
+            } else {
+                t(
+                    "Telefon sesi · telefonda izin ver",
+                    "Phone volume · allow on phone",
+                )
+            };
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(label).as_ptr());
+            return;
+        }
+        let submenu = CreatePopupMenu();
+        if submenu.is_null() {
+            return;
+        }
+        for (index, (name, level)) in volume_labels()
+            .into_iter()
+            .zip(reading.data.volumes)
+            .enumerate()
+        {
+            let label =
+                level.map_or_else(|| format!("{name}…"), |level| format!("{name} ({level}%)…"));
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_VOLUME_BASE + index,
+                wide(&label).as_ptr(),
+            );
+        }
+        if AppendMenuW(
+            menu,
+            MF_POPUP | MF_STRING,
+            submenu as usize,
+            wide(t("Telefon sesi", "Phone volume")).as_ptr(),
+        ) == 0
+        {
+            DestroyMenu(submenu);
+        }
+    }
+}
+
+fn choose_phone_volume(window: HWND, widget: &Widget, view: &Snapshot, stream: usize) {
+    let title = volume_labels()[stream];
+    let current = view
+        .latest
+        .and_then(|sample| sample.data.volumes[stream])
+        .map_or_else(String::new, |level| level.to_string());
+    let Some(value) = input::ask(
+        window,
+        title,
+        t("Ses seviyesi (%0–100)", "Volume (0–100%)"),
+        &current,
+    ) else {
+        return;
+    };
+    let Some(percent) = value
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|&percent| percent <= 100)
+    else {
+        info(
+            window,
+            title,
+            t(
+                "0 ile 100 arasında bir sayı gir.",
+                "Enter a number from 0 to 100.",
+            ),
+        );
+        return;
+    };
+    if !widget.connection.set_volume(stream as u8, percent) {
+        info(
+            window,
+            title,
+            t(
+                "Ses komutu gönderilemedi. Telefon bağlantısını ve ses iznini kontrol et.",
+                "Could not send the volume command. Check the phone connection and volume permission.",
+            ),
+        );
+    }
+}
+
+fn open_file_transfer(window: HWND) {
+    let mut directory = [0u16; 260];
+    let length =
+        unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) } as usize;
+    if length > 0 && length < directory.len() {
+        let executable: Vec<u16> = directory[..length]
+            .iter()
+            .copied()
+            .chain("\\fsquirt.exe".encode_utf16())
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            ShellExecuteW(
+                window,
+                w!("open"),
+                executable.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as usize > 32 {
+            return;
+        }
+    }
+    info(
+        window,
+        t("Bluetooth dosya aktarımı", "Bluetooth file transfer"),
+        t(
+            "Windows’un Bluetooth dosya aktarımı açılamadı.",
+            "Windows Bluetooth File Transfer could not open.",
+        ),
+    );
+}
+
+fn charge_eta_label(minutes: u16) -> String {
+    if minutes < 60 {
+        tf!("Doluma ~{minutes} dk", "Full in ~{minutes} min")
+    } else {
+        tf!(
+            "Doluma ~{} sa {} dk",
+            "Full in ~{} hr {} min",
+            minutes / 60,
+            minutes % 60
+        )
     }
 }
 
