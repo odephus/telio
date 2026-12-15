@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "telio"
-version = "1.4.0-preview.1"
+version = "1.4.0"
 dependencies = [
  "windows-sys",
 ]
