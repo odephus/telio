@@ -1,17 +1,24 @@
+mod input;
 mod paint;
 mod settings;
 mod tray;
+mod updates;
 
-use crate::battery::{LIMITS, Reading, Sample};
-use crate::bluetooth::{Connection, Device, Snapshot, Status, paired_devices};
-use crate::protocol::{BatteryDetails, Power, Ringer, Source, Telemetry};
-use settings::Settings;
+use crate::battery::{Reading, Sample};
+use crate::bluetooth::{
+    Connection, Device, Failure, FindCommand, Snapshot, Status, paired_devices,
+};
+use crate::protocol::{
+    Accessory, BatteryDetails, Finder, PhoneInfo, Power, Ringer, Source, Telemetry,
+};
+use settings::{MiniLine, Settings, Shortcut, Updates};
 use std::cell::Cell;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tray::Tray;
+use updates::{ResultState, Updater};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::{Dwm::*, Gdi::*};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -24,12 +31,16 @@ use windows_sys::Win32::UI::{
 use windows_sys::core::w;
 
 const WIDTH: i32 = 380;
-const HEIGHT: i32 = 532;
+const HEIGHT: i32 = 613;
 const MINI_WIDTH: i32 = 352;
 const MINI_HEIGHT: i32 = 54;
 const LINK_CHANGED: u32 = WM_APP + 1;
 const TRAY_EVENT: u32 = WM_APP + 2;
+const UPDATE_EVENT: u32 = WM_APP + 3;
 const AGE_TIMER: usize = 1;
+const FULLSCREEN_TIMER: usize = 2;
+const UPDATE_TIMER: usize = 3;
+const GLOBAL_KEY: i32 = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 const DEVICE_MENU_BASE: usize = 100;
@@ -40,7 +51,20 @@ const MENU_LAYOUT: usize = 4;
 const MENU_SHOW: usize = 5;
 const MENU_HIDE: usize = 6;
 const MENU_EXIT: usize = 7;
-const MENU_LIMIT_BASE: usize = 10;
+const MENU_CUSTOM_LIMIT: usize = 8;
+const MENU_TARGET: usize = 10;
+const MENU_FULLSCREEN: usize = 11;
+const MENU_SHORTCUT: usize = 12;
+const MENU_FIND: usize = 13;
+const MENU_SILENCE: usize = 14;
+const MENU_DIAGNOSTICS: usize = 15;
+const MENU_ACCESSORIES: usize = 16;
+const MENU_FORGET: usize = 17;
+const MENU_MINI_BASE: usize = 20;
+const MENU_CHECK_UPDATE: usize = 30;
+const MENU_UPDATE_OFF: usize = 31;
+const MENU_UPDATE_STABLE: usize = 32;
+const MENU_UPDATE_ROLLING: usize = 33;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -60,7 +84,7 @@ impl Action {
             (Self::Pin, false) => Some([256, 17, 288, 49]),
             (Self::Minimize, false) => Some([290, 17, 322, 49]),
             (Self::Close, false) => Some([324, 17, 356, 49]),
-            (Self::Devices, false) => Some([224, 479, 360, 515]),
+            (Self::Devices, false) => Some([224, 560, 360, 596]),
             _ => None,
         }
     }
@@ -95,6 +119,12 @@ struct Widget {
     taskbar_created: u32,
     tray: Tray,
     age_timer: Cell<bool>,
+    full_hidden: Cell<bool>,
+    full_override: Cell<bool>,
+    graph_hover: Cell<Option<i32>>,
+    missing_phone: Cell<bool>,
+    active_shortcut: Cell<Option<Shortcut>>,
+    updates: Updater,
 }
 
 impl Widget {
@@ -120,6 +150,19 @@ impl Widget {
             ringer: Some(Ringer::Vibrate),
             dnd: Some(false),
             volumes: [Some(64), Some(42), Some(28), Some(80)],
+            phone: PhoneInfo {
+                screen: Some(true),
+                network: 2,
+                route: 2,
+                headphones: true,
+                finder: Finder::Ready,
+                accessories: [
+                    Accessory::new("Kablosuz kulaklık", Some(64)),
+                    Accessory::new("Saat", Some(82)),
+                    Accessory::default(),
+                    Accessory::default(),
+                ],
+            },
         };
         let graph = if graph {
             [
@@ -138,6 +181,11 @@ impl Widget {
                     at: now.checked_sub(Duration::from_secs(minutes * 60))?,
                     level,
                     starts_segment: false,
+                    event: if minutes == 24 {
+                        Some(crate::battery::Event::Plugged)
+                    } else {
+                        None
+                    },
                 })
             })
             .collect()
@@ -152,6 +200,13 @@ impl Widget {
             status: Status::Live,
             latest: Some(Reading { at: now, data }),
             graph,
+            summary: Some(crate::battery::ChargeSummary {
+                elapsed: Duration::from_secs(42 * 60),
+                start: 24,
+                end: 81,
+                partial: false,
+            }),
+            failure: None,
         }
     }
 }
@@ -227,6 +282,7 @@ fn open(demo: bool) -> Result<(), ()> {
         })
         .map_err(|_| ())?;
         conn.set_alert_limit(settings.limit);
+        conn.set_target(settings.target);
         let widget = Widget {
             dpi: Cell::new(window_dpi),
             settings: Cell::new(settings),
@@ -238,6 +294,12 @@ fn open(demo: bool) -> Result<(), ()> {
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             tray,
             age_timer: Cell::new(false),
+            full_hidden: Cell::new(false),
+            full_override: Cell::new(false),
+            graph_hover: Cell::new(None),
+            missing_phone: Cell::new(false),
+            active_shortcut: Cell::new(None),
+            updates: Updater::new(),
         };
         let corner = DWMWCP_ROUND;
         DwmSetWindowAttribute(
@@ -249,6 +311,20 @@ fn open(demo: bool) -> Result<(), ()> {
         SetWindowLongPtrW(window, GWLP_USERDATA, (&widget as *const Widget) as isize);
         ShowWindow(window, SW_SHOWNORMAL);
         widget.tray.add(window);
+        register_shortcut(window, &widget, settings.shortcut);
+        set_fullscreen_timer(window, &widget);
+        if !demo {
+            start_scheduled_updates(window, &widget);
+        }
+        if !demo && let Some(address) = settings.last_phone {
+            let device = paired_devices()
+                .into_iter()
+                .find(|device| device.address == address);
+            widget.missing_phone.set(device.is_none());
+            if device.is_some() {
+                widget.connection.select(device);
+            }
+        }
         sync(window, &widget);
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -295,8 +371,22 @@ unsafe extern "system" fn window_proc(
             }
             LINK_CHANGED => sync(window, widget),
             WM_TIMER if wparam == AGE_TIMER => sync(window, widget),
+            WM_TIMER if wparam == FULLSCREEN_TIMER => fullscreen_tick(window, widget),
+            WM_TIMER if wparam == UPDATE_TIMER => check_update(window, widget, false),
+            UPDATE_EVENT if widget.updates.take_manual() => update_prompt(window, widget),
+            UPDATE_EVENT => redraw(window),
+            WM_CLOSE => hide(window, widget),
+            WM_HOTKEY if wparam == GLOBAL_KEY as usize => {
+                if IsWindowVisible(window) != 0 && IsIconic(window) == 0 {
+                    hide(window, widget);
+                } else {
+                    show_manual(window, widget);
+                }
+            }
             TRAY_EVENT => match (lparam & 0xffff) as u32 {
-                NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK | WM_LBUTTONUP => show(window),
+                NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK | WM_LBUTTONUP => {
+                    show_manual(window, widget)
+                }
                 WM_CONTEXTMENU => {
                     let (x, y) = xy(wparam as LPARAM);
                     show_menu(window, widget, Some(POINT { x, y }));
@@ -349,6 +439,13 @@ unsafe extern "system" fn window_proc(
                 if widget.hover.replace(hover) != hover {
                     redraw(window);
                 }
+                let x = unscale(x, dpi);
+                let y = unscale(y, dpi);
+                let graph =
+                    (!mini && (34..=346).contains(&x) && (477..=529).contains(&y)).then_some(x);
+                if widget.graph_hover.replace(graph) != graph {
+                    redraw(window);
+                }
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -362,6 +459,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_MOUSELEAVE => {
                 widget.hover.set(None);
+                widget.graph_hover.set(None);
                 redraw(window);
             }
             WM_LBUTTONDOWN => {
@@ -391,6 +489,9 @@ unsafe extern "system" fn window_proc(
             },
             WM_DESTROY => {
                 KillTimer(window, AGE_TIMER);
+                KillTimer(window, FULLSCREEN_TIMER);
+                KillTimer(window, UPDATE_TIMER);
+                UnregisterHotKey(window, GLOBAL_KEY);
                 widget.tray.remove(window);
                 widget.connection.select(None);
                 PostQuitMessage(0);
@@ -434,7 +535,7 @@ fn activate(window: HWND, widget: &Widget, action: Action) {
                 ShowWindow(window, SW_MINIMIZE);
             }
             Action::Close => {
-                DestroyWindow(window);
+                hide(window, widget);
             }
             Action::Devices => show_menu(window, widget, None),
         }
@@ -490,6 +591,212 @@ fn show(window: HWND) {
     }
 }
 
+fn show_manual(window: HWND, widget: &Widget) {
+    if widget.full_hidden.replace(false) {
+        widget.full_override.set(true);
+    }
+    show(window);
+}
+
+fn hide(window: HWND, widget: &Widget) {
+    widget.full_hidden.set(false);
+    unsafe {
+        ShowWindow(
+            window,
+            if widget.tray.registered() {
+                SW_HIDE
+            } else {
+                SW_MINIMIZE
+            },
+        );
+    }
+}
+
+fn register_shortcut(window: HWND, widget: &Widget, shortcut: Option<Shortcut>) -> bool {
+    let previous = widget.active_shortcut.get();
+    unsafe {
+        UnregisterHotKey(window, GLOBAL_KEY);
+        if let Some(shortcut) = shortcut
+            && RegisterHotKey(
+                window,
+                GLOBAL_KEY,
+                shortcut.mods | MOD_NOREPEAT,
+                shortcut.key,
+            ) == 0
+        {
+            if let Some(previous) = previous {
+                RegisterHotKey(
+                    window,
+                    GLOBAL_KEY,
+                    previous.mods | MOD_NOREPEAT,
+                    previous.key,
+                );
+            }
+            return false;
+        }
+    }
+    widget.active_shortcut.set(shortcut);
+    true
+}
+
+fn set_fullscreen_timer(window: HWND, widget: &Widget) {
+    unsafe {
+        if widget.settings.get().fullscreen {
+            SetTimer(window, FULLSCREEN_TIMER, 1100, None);
+        } else {
+            KillTimer(window, FULLSCREEN_TIMER);
+        }
+    }
+    fullscreen_tick(window, widget);
+}
+
+fn fullscreen_tick(window: HWND, widget: &Widget) {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground == window {
+            return;
+        }
+        let mut owner = 0;
+        GetWindowThreadProcessId(foreground, &mut owner);
+        if owner == std::process::id() {
+            return;
+        }
+        let mut bounds = RECT::default();
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let screen = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        let fullscreen = widget.settings.get().fullscreen
+            && !foreground.is_null()
+            && MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) == screen
+            && GetMonitorInfoW(screen, &mut monitor) != 0
+            && (DwmGetWindowAttribute(
+                foreground,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut bounds as *mut RECT).cast(),
+                size_of::<RECT>() as u32,
+            ) == 0
+                || GetWindowRect(foreground, &mut bounds) != 0)
+            && !(IsZoomed(foreground) != 0
+                && GetWindowLongW(foreground, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION)
+            && bounds.left <= monitor.rcMonitor.left
+            && bounds.top <= monitor.rcMonitor.top
+            && bounds.right >= monitor.rcMonitor.right
+            && bounds.bottom >= monitor.rcMonitor.bottom;
+        if fullscreen {
+            if !widget.full_override.get() && IsWindowVisible(window) != 0 && IsIconic(window) == 0
+            {
+                widget.full_hidden.set(true);
+                ShowWindow(window, SW_HIDE);
+            }
+        } else {
+            widget.full_override.set(false);
+            if widget.full_hidden.replace(false) {
+                ShowWindow(window, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+}
+
+fn start_scheduled_updates(window: HWND, widget: &Widget) {
+    unsafe {
+        KillTimer(window, UPDATE_TIMER);
+    }
+    if widget.settings.get().updates != Updates::Off {
+        unsafe {
+            SetTimer(window, UPDATE_TIMER, 6 * 60 * 60 * 1000, None);
+        }
+        check_update(window, widget, false);
+    }
+}
+
+fn check_update(window: HWND, widget: &Widget, manual: bool) {
+    let hwnd = window as usize;
+    widget
+        .updates
+        .check(widget.settings.get().updates, manual, move || unsafe {
+            PostMessageW(hwnd as HWND, UPDATE_EVENT, 0, 0);
+        });
+}
+
+fn update_prompt(window: HWND, widget: &Widget) {
+    match widget.updates.state() {
+        ResultState::Current => info(
+            window,
+            "Güncellemeler",
+            "Bu kanal için daha yeni bir Telio sürümü bulunamadı.",
+        ),
+        ResultState::Failed(error) => info(window, "Güncelleme kontrolü", &error),
+        ResultState::Ready { tag, .. } => {
+            let accepted = unsafe {
+                MessageBoxW(window, wide(&format!("Telio {tag} indirildi ve doğrulandı. Şimdi yeniden başlatıp uygulayalım mı?")).as_ptr(),
+                w!("Telio güncellemesi"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
+            };
+            if accepted {
+                if widget.updates.install() {
+                    unsafe {
+                        DestroyWindow(window);
+                    }
+                } else {
+                    info(
+                        window,
+                        "Telio güncellemesi",
+                        "Güncelleme başlatılamadı. Yeniden denetleyebilirsin.",
+                    );
+                }
+            }
+        }
+        _ => (),
+    }
+}
+
+fn append_update_menu(menu: HMENU, widget: &Widget, settings: Settings) {
+    unsafe {
+        let updates_menu = CreatePopupMenu();
+        if updates_menu.is_null() {
+            return;
+        }
+        let (flags, action) = match widget.updates.state() {
+            ResultState::Checking => (MF_STRING | MF_GRAYED, w!("Güncelleme denetleniyor…")),
+            ResultState::Ready { .. } => (MF_STRING, w!("İndirilen güncellemeyi uygula…")),
+            _ => (MF_STRING, w!("Güncellemeleri denetle")),
+        };
+        AppendMenuW(updates_menu, flags, MENU_CHECK_UPDATE, action);
+        AppendMenuW(updates_menu, MF_SEPARATOR, 0, null());
+        for (channel, id, label) in [
+            (Updates::Off, MENU_UPDATE_OFF, w!("Otomatik denetim kapalı")),
+            (Updates::Stable, MENU_UPDATE_STABLE, w!("Kararlı kanal")),
+            (
+                Updates::Rolling,
+                MENU_UPDATE_ROLLING,
+                w!("Rolling / deneme kanalı"),
+            ),
+        ] {
+            AppendMenuW(
+                updates_menu,
+                MF_STRING
+                    | if settings.updates == channel {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    },
+                id,
+                label,
+            );
+        }
+        if AppendMenuW(
+            menu,
+            MF_POPUP,
+            updates_menu as usize,
+            w!("GitHub güncellemeleri"),
+        ) == 0
+        {
+            DestroyMenu(updates_menu);
+        }
+    }
+}
+
 fn sync(window: HWND, widget: &Widget) {
     let now = Instant::now();
     let view = widget.snapshot(now, false);
@@ -507,6 +814,16 @@ fn sync(window: HWND, widget: &Widget) {
         .device
         .as_ref()
         .map_or("Telefon seçilmedi", |device| device.name.as_str());
+    if let Some(device) = &view.device
+        && view.status == Status::Live
+        && !widget.demo.get()
+    {
+        let mut settings = widget.settings.get();
+        if settings.last_phone != Some(device.address) {
+            settings.last_phone = Some(device.address);
+            widget.save(settings);
+        }
+    }
     let tip = match view.latest {
         Some(reading) => {
             let battery = reading
@@ -523,10 +840,18 @@ fn sync(window: HWND, widget: &Widget) {
         None => format!("Telio · {}\n{name}", status_label(view.status)),
     };
     widget.tray.update(window, tip);
+    widget.tray.set_battery(
+        window,
+        view.latest.and_then(|reading| reading.data.battery),
+        view.status == Status::Live
+            && view
+                .latest
+                .is_some_and(|reading| reading.data.plugged() == Some(true)),
+    );
     if widget.tray.registered()
-        && let Some(level) = widget.connection.take_alert()
+        && let Some(notice) = widget.connection.take_alert()
     {
-        widget.tray.low_battery(window, name, level);
+        widget.tray.notification(window, name, notice);
     }
     if unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 } {
         redraw(window);
@@ -535,7 +860,8 @@ fn sync(window: HWND, widget: &Widget) {
 
 fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
     let devices = paired_devices();
-    let active = widget.connection.snapshot(Instant::now(), false).device;
+    let view = widget.connection.snapshot(Instant::now(), false);
+    let active = &view.device;
     let settings = widget.settings.get();
     unsafe {
         let menu = CreatePopupMenu();
@@ -588,6 +914,29 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
         if active.is_some() {
             AppendMenuW(menu, MF_STRING, MENU_DISCONNECT, w!("Bağlantıyı kes"));
         }
+        AppendMenuW(menu, MF_STRING, MENU_DIAGNOSTICS, w!("Bağlantı teşhisi…"));
+        if settings.last_phone.is_some() {
+            AppendMenuW(menu, MF_STRING, MENU_FORGET, w!("Hatırlanan telefonu unut"));
+        }
+        let finder = view
+            .latest
+            .map_or(Finder::Disabled, |reading| reading.data.phone.finder);
+        if view.status == Status::Live && finder == Finder::Ringing {
+            AppendMenuW(menu, MF_STRING, MENU_SILENCE, w!("Bulma sesini durdur"));
+        } else {
+            let flags = if view.status == Status::Live && finder == Finder::Ready {
+                MF_STRING
+            } else {
+                MF_STRING | MF_GRAYED
+            };
+            AppendMenuW(menu, flags, MENU_FIND, w!("Telefonu çaldır"));
+        }
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_ACCESSORIES,
+            w!("Bluetooth aksesuarları…"),
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         let pin = if settings.pinned {
             MF_CHECKED
@@ -601,37 +950,68 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
             MF_UNCHECKED
         };
         AppendMenuW(menu, MF_STRING | layout, MENU_LAYOUT, w!("Mini mod\tF3"));
-        let battery_menu = CreatePopupMenu();
-        if !battery_menu.is_null() {
-            for (index, limit) in LIMITS.into_iter().enumerate() {
-                let label = limit.map_or_else(|| "Kapalı".to_owned(), |level| format!("%{level}"));
-                let flags = if limit == settings.limit {
+        let mini_menu = CreatePopupMenu();
+        if !mini_menu.is_null() {
+            for (index, line) in MiniLine::ALL.into_iter().enumerate() {
+                let checked = if line == settings.mini_line {
                     MF_CHECKED
                 } else {
                     MF_UNCHECKED
                 };
                 AppendMenuW(
-                    battery_menu,
-                    MF_STRING | flags,
-                    MENU_LIMIT_BASE + index,
-                    wide(&label).as_ptr(),
+                    mini_menu,
+                    MF_STRING | checked,
+                    MENU_MINI_BASE + index,
+                    wide(line.label()).as_ptr(),
                 );
             }
-            if AppendMenuW(
-                menu,
-                MF_POPUP | MF_STRING,
-                battery_menu as usize,
-                w!("Düşük pil uyarısı"),
-            ) == 0
-            {
-                DestroyMenu(battery_menu);
+            if AppendMenuW(menu, MF_POPUP, mini_menu as usize, w!("Mini modda göster")) == 0 {
+                DestroyMenu(mini_menu);
             }
         }
-        if tray_point.is_some() {
-            AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Telio’yu kapat"));
-        } else if widget.tray.registered() {
+        let limit = settings
+            .limit
+            .map_or_else(|| "Kapalı".into(), |level| format!("%{level}"));
+        let target = settings
+            .target
+            .map_or_else(|| "Kapalı".into(), |level| format!("%{level}"));
+        let key = settings
+            .shortcut
+            .map_or_else(|| "Kapalı".into(), Shortcut::label);
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_CUSTOM_LIMIT,
+            wide(&format!("Düşük pil uyarısı ({limit})…")).as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_TARGET,
+            wide(&format!("Şarj hedefi ({target})…")).as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SHORTCUT,
+            wide(&format!("Global kısayol ({key})…")).as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING
+                | if settings.fullscreen {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                },
+            MENU_FULLSCREEN,
+            w!("Tam ekranda gizle"),
+        );
+        append_update_menu(menu, widget, settings);
+        if tray_point.is_none() && widget.tray.registered() {
             AppendMenuW(menu, MF_STRING, MENU_HIDE, w!("Tepsiye gizle"));
         }
+        AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Telio’dan çık"));
         let point = if let Some(point) = tray_point {
             point
         } else {
@@ -674,36 +1054,222 @@ fn show_menu(window: HWND, widget: &Widget, tray_point: Option<POINT>) {
             MENU_PIN => activate(window, widget, Action::Pin),
             MENU_LAYOUT => {
                 if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
-                    show(window);
+                    show_manual(window, widget);
                 }
                 activate(window, widget, Action::Layout);
             }
-            MENU_SHOW => show(window),
-            MENU_HIDE if widget.tray.registered() => {
-                ShowWindow(window, SW_HIDE);
-            }
+            MENU_SHOW => show_manual(window, widget),
+            MENU_HIDE => hide(window, widget),
             MENU_EXIT => {
                 DestroyWindow(window);
                 return;
             }
-            id if (MENU_LIMIT_BASE..MENU_LIMIT_BASE + LIMITS.len()).contains(&id) => {
-                let mut settings = settings;
-                let limit = LIMITS[id - MENU_LIMIT_BASE];
-                if limit != settings.limit {
-                    settings.limit = limit;
+            MENU_CUSTOM_LIMIT | MENU_TARGET => {
+                let low = id == MENU_CUSTOM_LIMIT;
+                let current = if low { settings.limit } else { settings.target };
+                if let Some(value) = choose_percent(
+                    window,
+                    if low {
+                        "Düşük pil uyarısı"
+                    } else {
+                        "Şarj hedefi"
+                    },
+                    current,
+                    if low { 99 } else { 100 },
+                ) {
+                    let mut settings = widget.settings.get();
+                    if low {
+                        settings.limit = value;
+                        widget.connection.set_alert_limit(value);
+                    } else {
+                        settings.target = value;
+                        widget.connection.set_target(value);
+                    }
                     widget.save(settings);
-                    widget.connection.set_alert_limit(limit);
                 }
+            }
+            MENU_SHORTCUT => {
+                let current = settings.shortcut.map_or_else(String::new, Shortcut::label);
+                if let Some(value) = input::ask(
+                    window,
+                    "Global kısayol",
+                    "Örnek: Ctrl+Alt+T · boş bırakmak kapatır",
+                    &current,
+                ) {
+                    let mut settings = widget.settings.get();
+                    let parsed = if value.trim().is_empty() {
+                        Some(None)
+                    } else {
+                        Shortcut::parse(&value).map(Some)
+                    };
+                    match parsed {
+                        Some(key) if register_shortcut(window, widget, key) => {
+                            settings.shortcut = key;
+                            widget.save(settings);
+                        }
+                        Some(_) => info(
+                            window,
+                            "Global kısayol",
+                            "Bu kısayol Windows veya başka bir uygulama tarafından kullanılıyor.",
+                        ),
+                        None => info(
+                            window,
+                            "Global kısayol",
+                            "Ctrl, Alt veya Win ile bir harf, rakam veya F tuşu gir.",
+                        ),
+                    }
+                }
+            }
+            MENU_FULLSCREEN => {
+                let mut settings = widget.settings.get();
+                settings.fullscreen = !settings.fullscreen;
+                widget.save(settings);
+                set_fullscreen_timer(window, widget);
+            }
+            MENU_FORGET => {
+                let mut settings = widget.settings.get();
+                settings.last_phone = None;
+                widget.save(settings);
+                widget.missing_phone.set(false);
+                widget.connection.select(None);
+            }
+            MENU_FIND => {
+                widget.connection.find(FindCommand::Play);
+            }
+            MENU_SILENCE => {
+                widget.connection.find(FindCommand::Stop);
+            }
+            MENU_DIAGNOSTICS => info(window, "Bluetooth bağlantısı", &diagnostic(widget, &view)),
+            MENU_ACCESSORIES => {
+                let lines = widget
+                    .snapshot(Instant::now(), false)
+                    .latest
+                    .map(|reading| {
+                        reading
+                            .data
+                            .phone
+                            .accessories
+                            .iter()
+                            .filter(|entry| !entry.name().is_empty())
+                            .map(|entry| {
+                                format!(
+                                    "{} · {}",
+                                    entry.name(),
+                                    entry.level.map_or_else(
+                                        || "Pil bilgisi yok".into(),
+                                        |level| format!("%{level}")
+                                    )
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                info(
+                    window,
+                    "Bluetooth aksesuarları",
+                    if lines.is_empty() {
+                        "Telefon bağlı bir aksesuar bildirmedi."
+                    } else {
+                        &lines
+                    },
+                );
+            }
+            MENU_CHECK_UPDATE => {
+                if matches!(widget.updates.state(), ResultState::Ready { .. }) {
+                    update_prompt(window, widget);
+                } else {
+                    check_update(window, widget, true);
+                }
+            }
+            MENU_UPDATE_OFF | MENU_UPDATE_STABLE | MENU_UPDATE_ROLLING => {
+                let mut settings = widget.settings.get();
+                settings.updates = match id {
+                    MENU_UPDATE_STABLE => Updates::Stable,
+                    MENU_UPDATE_ROLLING => Updates::Rolling,
+                    _ => Updates::Off,
+                };
+                widget.save(settings);
+                start_scheduled_updates(window, widget);
+            }
+            id if (MENU_MINI_BASE..MENU_MINI_BASE + MiniLine::ALL.len()).contains(&id) => {
+                let mut settings = widget.settings.get();
+                settings.mini_line = MiniLine::ALL[id - MENU_MINI_BASE];
+                widget.save(settings);
             }
             id if id >= DEVICE_MENU_BASE => {
                 if let Some(device) = devices.get(id - DEVICE_MENU_BASE) {
                     widget.demo.set(false);
+                    widget.missing_phone.set(false);
                     widget.connection.select(Some(device.clone()));
                 }
             }
             _ => (),
         }
-        sync(window, widget);
+        if IsWindow(window) != 0 {
+            sync(window, widget);
+        }
+    }
+}
+
+fn choose_percent(window: HWND, title: &str, current: Option<u8>, max: u8) -> Option<Option<u8>> {
+    let mut value = current.map_or_else(String::new, |v| v.to_string());
+    let label = format!("Yüzde (1–{max}) · boş bırakmak kapatır");
+    loop {
+        value = input::ask(window, title, &label, &value)?;
+        if value.trim().is_empty() {
+            return Some(None);
+        }
+        if let Ok(level) = value.trim().parse::<u8>()
+            && (1..=max).contains(&level)
+        {
+            return Some(Some(level));
+        }
+        info(
+            window,
+            title,
+            &format!("1 ile {max} arasında bir tam sayı gir."),
+        );
+    }
+}
+
+fn info(window: HWND, title: &str, message: &str) {
+    unsafe {
+        MessageBoxW(
+            window,
+            wide(message).as_ptr(),
+            wide(title).as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+fn diagnostic(widget: &Widget, view: &Snapshot) -> String {
+    let phase = match (view.status, view.failure) {
+        (Status::Idle, _) if widget.missing_phone.get() => {
+            "Hatırlanan telefon Windows’un eşleştirilmiş listesinde yok."
+        }
+        (Status::Idle, _) => {
+            "Henüz telefon seçilmedi. Windows Bluetooth ayarlarından eşleştir, ardından Telio menüsünden seç."
+        }
+        (Status::Live, _) => "Eşleştirme ve Bluetooth bağlantısı tamam. Android’den veri geliyor.",
+        (Status::Waiting, _) | (_, Some(Failure::Data)) => {
+            "Bluetooth bağlantısı kuruldu. Android’den geçerli Telio verisi bekleniyor."
+        }
+        (_, Some(Failure::Adapter(_))) => {
+            "Windows Bluetooth altyapısı başlatılamadı. Adaptörü kontrol et."
+        }
+        (_, Some(Failure::Connection(_))) => {
+            "Telefon eşleşmiş. Bluetooth bağlantısı kurulamadı. Telefonda Telio paylaşımının açık olduğunu kontrol et."
+        }
+        (_, Some(Failure::Disconnected)) => "Bluetooth bağlantısı kesildi. Telio yeniden deniyor.",
+        _ => "Telefon eşleşmiş. Bluetooth bağlantısı kuruluyor.",
+    };
+    match view.failure {
+        Some(Failure::Adapter(Some(code)) | Failure::Connection(Some(code))) => {
+            format!("{phase}\n\nWindows hata kodu: {code}")
+        }
+        _ => phase.into(),
     }
 }
 

@@ -20,6 +20,7 @@ import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -87,6 +88,19 @@ public final class MainActivity extends Activity {
             else startSharing();
         });
         add(content, share, 18);
+        Switch allowFinder = new Switch(this);
+        allowFinder.setText("Bu bilgisayar telefonu çaldırabilsin");
+        allowFinder.setTextColor(TEXT);
+        android.content.SharedPreferences preferences = getSharedPreferences(TelemetryService.PREFERENCES, MODE_PRIVATE);
+        allowFinder.setChecked(preferences.getBoolean(FindTone.ALLOWED, false));
+        allowFinder.setOnCheckedChangeListener((button, enabled) -> {
+            preferences.edit().putBoolean(FindTone.ALLOWED, enabled).apply();
+            if (!enabled) TelemetryService.stopFinder();
+        });
+        add(content, allowFinder, 20);
+        Button silence = button("Bulma sesini durdur", SURFACE, MINT);
+        silence.setOnClickListener(view -> TelemetryService.stopFinder());
+        add(content, silence, 4);
         add(content, label("Önce Windows ile telefonu eşleştir. Paylaşımı başlattıktan sonra Windows'taki Telio'dan telefonunu seç.", 14, MUTED, false), 14);
     }
 

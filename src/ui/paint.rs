@@ -1,7 +1,8 @@
+use super::settings::MiniLine;
 use super::{Action, Widget, power_label, reading_age, scale, status_label, wide};
-use crate::battery::{HISTORY_WINDOW, Sample};
+use crate::battery::{Event, HISTORY_WINDOW, Sample};
 use crate::bluetooth::Status;
-use crate::protocol::{Power, Ringer, Source, Telemetry};
+use crate::protocol::{PhoneInfo, Power, Ringer, Source, Telemetry};
 use std::ptr::null_mut;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
@@ -93,7 +94,7 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
         let text = match (status, age.as_ref()) {
             (Status::Live, _) => {
                 let prefix = if demo { "Demo" } else { mini_power(data) };
-                format!("{prefix} · {ringer}")
+                format!("{prefix} · {}", mini_detail(settings.mini_line, data))
             }
             (_, Some(age)) => format!("Son ölçüm {age}"),
             (Status::Idle, None) => "Telefon seçilmedi".into(),
@@ -113,10 +114,11 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
         format!("Son ölçüm {age}")
     } else {
         match status {
+            Status::Idle if widget.missing_phone.get() => "Hatırlanan telefon eşleşmiş görünmüyor.",
             Status::Idle => "Eşleştirilmiş telefonunu seç.",
             Status::Connecting => "Bluetooth bağlantısı kuruluyor…",
             Status::Waiting => "Telefon verileri bekleniyor…",
-            Status::Retrying => "Telefonda Telio paylaşımını kontrol et.",
+            Status::Retrying => "Ayrıntı için bağlantı teşhisini aç.",
             Status::Live => "Bluetooth üzerinden güncel",
         }
         .into()
@@ -241,9 +243,40 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
         None => "Rahatsız Etmeyin · —",
     };
     canvas.text([21, 353, 360, 376], dnd, Font::Small, MUTED, DT_LEFT);
-    draw_history(canvas, &view.graph, now);
-    canvas.round([21, 494, 28, 501], 7, indicator, None);
-    canvas.wrapped_text([35, 479, 210, 515], &footer, MUTED);
+    draw_phone(
+        canvas,
+        data.map_or_else(PhoneInfo::default, |reading| reading.phone),
+    );
+    draw_history(canvas, &view.graph, now, widget.graph_hover.get());
+    canvas.round([21, 569, 28, 576], 7, indicator, None);
+    if let Some(summary) = view.summary {
+        let minutes = summary.elapsed.as_secs() / 60;
+        let duration = if minutes < 1 {
+            "<1 dk".into()
+        } else if minutes < 60 {
+            format!("{minutes} dk")
+        } else {
+            format!("{} sa {} dk", minutes / 60, minutes % 60)
+        };
+        let qualifier = if summary.partial {
+            "gözlenen"
+        } else {
+            "şarj"
+        };
+        canvas.text([35, 562, 213, 581], &footer, Font::Small, MUTED, DT_LEFT);
+        canvas.text(
+            [35, 580, 218, 599],
+            &format!(
+                "{duration} {qualifier} · %{} → %{}",
+                summary.start, summary.end
+            ),
+            Font::Small,
+            MINT,
+            DT_LEFT,
+        );
+    } else {
+        canvas.wrapped_text([35, 559, 210, 595], &footer, MUTED);
+    }
 
     let button = if widget.hover.get() == Some(Action::Devices) {
         rgb(168, 255, 224)
@@ -252,7 +285,7 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
     };
     canvas.round(Action::Devices.bounds(false).unwrap(), 10, button, None);
     canvas.text(
-        [237, 479, 337, 515],
+        [237, 560, 337, 596],
         if view.device.is_some() && !demo {
             "Cihazlar"
         } else {
@@ -262,7 +295,104 @@ fn render(canvas: &Canvas, widget: &Widget, client: &RECT) {
         INK,
         DT_LEFT,
     );
-    canvas.line(&[(338, 495), (343, 500), (348, 495)], INK);
+    canvas.line(&[(338, 576), (343, 581), (348, 576)], INK);
+}
+
+fn draw_phone(canvas: &Canvas, phone: PhoneInfo) {
+    canvas.round([20, 380, 360, 455], 12, SURFACE, Some(EDGE));
+    canvas.text(
+        [33, 386, 207, 405],
+        "Telefon durumu",
+        Font::Strong,
+        TEXT,
+        DT_LEFT,
+    );
+    canvas.text(
+        [215, 386, 347, 405],
+        network_label(phone),
+        Font::Small,
+        BLUE,
+        DT_RIGHT,
+    );
+    canvas.text(
+        [33, 408, 347, 426],
+        &format!("{}  ·  {}", screen_label(phone), route_label(phone)),
+        Font::Small,
+        MUTED,
+        DT_LEFT,
+    );
+    let items = phone
+        .accessories
+        .iter()
+        .filter(|entry| !entry.name().is_empty())
+        .take(2)
+        .map(|entry| format!("{} {}", entry.name(), percent(entry.level)))
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    let row = if items.is_empty() {
+        if phone.headphones {
+            "Bluetooth ses cihazı bağlı"
+        } else {
+            "Bluetooth aksesuarı · —"
+        }
+    } else {
+        &items
+    };
+    canvas.text([33, 429, 347, 448], row, Font::Small, MINT, DT_LEFT);
+}
+
+fn screen_label(phone: PhoneInfo) -> &'static str {
+    match phone.screen {
+        Some(true) => "Ekran açık",
+        Some(false) => "Ekran kapalı",
+        None => "Ekran · —",
+    }
+}
+
+fn network_label(phone: PhoneInfo) -> &'static str {
+    match phone.network {
+        1 => "Ağ kapalı",
+        2 => "Wi-Fi",
+        3 => "Mobil veri",
+        4 => "Ethernet",
+        5 => "Diğer ağ",
+        _ => "Ağ · —",
+    }
+}
+
+fn route_label(phone: PhoneInfo) -> &'static str {
+    match phone.route {
+        1 => "Hoparlör",
+        2 => "Bluetooth ses",
+        3 => "Kablolu ses",
+        4 => "Diğer ses çıkışı",
+        _ if phone.headphones => "Bluetooth bağlı",
+        _ => "Ses çıkışı · —",
+    }
+}
+
+fn mini_detail(line: MiniLine, data: Option<Telemetry>) -> String {
+    let phone = data.map_or_else(PhoneInfo::default, |reading| reading.phone);
+    match line {
+        MiniLine::Ringer => ringer_label(data).into(),
+        MiniLine::Temperature => data
+            .and_then(|value| value.details.temperature)
+            .map_or_else(
+                || "Sıcaklık · —".into(),
+                |temp| format!("{:.1} °C", f32::from(temp) / 10.0).replace('.', ","),
+            ),
+        MiniLine::Source => data
+            .and_then(|value| value.details.source)
+            .map_or("Kaynak · —", |source| match source {
+                Source::Battery => "Pil",
+                Source::External => "Harici güç",
+                other => source_label(other).unwrap_or("Kaynak · —"),
+            })
+            .into(),
+        MiniLine::Screen => screen_label(phone).into(),
+        MiniLine::Network => network_label(phone).into(),
+        MiniLine::Audio => route_label(phone).into(),
+    }
 }
 
 fn draw_logo(canvas: &Canvas, x: i32, y: i32) {
@@ -307,10 +437,10 @@ fn draw_mini(
     }
 }
 
-fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant) {
-    canvas.round([20, 382, 360, 467], 12, SURFACE, Some(EDGE));
+fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant, cursor: Option<i32>) {
+    canvas.round([20, 463, 360, 548], 12, SURFACE, Some(EDGE));
     canvas.text(
-        [33, 389, 146, 412],
+        [33, 470, 146, 493],
         "Son 1 saat",
         Font::Strong,
         TEXT,
@@ -322,7 +452,7 @@ fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant) {
         } else {
             "İlk pil ölçümü alındı."
         };
-        canvas.text([33, 420, 346, 452], message, Font::Small, MUTED, DT_LEFT);
+        canvas.text([33, 501, 346, 533], message, Font::Small, MUTED, DT_LEFT);
         return;
     };
     let change = i16::from(last.level) - i16::from(first.level);
@@ -338,13 +468,13 @@ fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant) {
         format!("{change:+} puan · {duration}")
     };
     canvas.text(
-        [151, 389, 347, 412],
+        [151, 470, 347, 493],
         &summary,
         Font::Small,
         if change < 0 { BLUE } else { MINT },
         DT_RIGHT,
     );
-    for y in [418, 433, 448] {
+    for y in [499, 514, 529] {
         canvas.line(&[(34, y), (346, y)], EDGE);
     }
     let minimum = i32::from(graph.iter().map(|point| point.level).min().unwrap());
@@ -353,6 +483,7 @@ fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant) {
     let high = (maximum + 3).max(low + 6).min(100);
     let low = low.min(high - 6);
     let mut path = Vec::with_capacity(graph.len());
+    let mut nearest: Option<(Sample, i32, i32)> = None;
     for sample in graph {
         if sample.starts_segment {
             draw_segment(canvas, &path);
@@ -363,21 +494,84 @@ fn draw_history(canvas: &Canvas, graph: &[Sample], now: Instant) {
             .as_secs()
             .min(HISTORY_WINDOW.as_secs());
         let x = 345 - (310 * age / HISTORY_WINDOW.as_secs()) as i32;
-        let y = 448 - ((i32::from(sample.level) - low) * 30 / (high - low));
+        let y = 529 - ((i32::from(sample.level) - low) * 30 / (high - low));
         path.push((x, y));
+        if let Some(event) = sample.event {
+            let color = match event {
+                Event::Plugged => MINT,
+                Event::Unplugged => BLUE,
+                Event::Disconnected => GOLD,
+            };
+            canvas.round([x - 3, y - 3, x + 3, y + 3], 6, color, None);
+        }
+        if let Some(cursor) = cursor
+            && nearest
+                .is_none_or(|(_, nearest_x, _)| (x - cursor).abs() < (nearest_x - cursor).abs())
+        {
+            nearest = Some((*sample, x, y));
+        }
     }
     draw_segment(canvas, &path);
     if let Some(&(x, y)) = path.last() {
         canvas.round([x - 3, y - 3, x + 3, y + 3], 6, MINT, None);
     }
     canvas.text(
-        [34, 450, 120, 465],
+        [34, 531, 120, 546],
         "60 dk önce",
         Font::Small,
         MUTED,
         DT_LEFT,
     );
-    canvas.text([260, 450, 345, 465], "Şimdi", Font::Small, MUTED, DT_RIGHT);
+    canvas.text([260, 531, 345, 546], "Şimdi", Font::Small, MUTED, DT_RIGHT);
+    if let Some((sample, x, y)) = nearest {
+        canvas.line(&[(x, 497), (x, 532)], BLUE);
+        canvas.round([x - 3, y - 3, x + 3, y + 3], 6, TEXT, None);
+        let label = match sample.event {
+            Some(Event::Plugged) => " · Şarja takıldı",
+            Some(Event::Unplugged) => " · Şarjdan çıkarıldı",
+            Some(Event::Disconnected) => " · Bağlantı koptu",
+            None => "",
+        };
+        let left = (x - 82).clamp(28, 158);
+        canvas.round([left, 480, left + 192, 501], 7, BACK, Some(EDGE));
+        canvas.text(
+            [left + 7, 480, left + 185, 501],
+            &format!(
+                "{}  ·  %{}{label}",
+                local_time(now, sample.at),
+                sample.level
+            ),
+            Font::Small,
+            TEXT,
+            DT_LEFT,
+        );
+    }
+}
+
+fn local_time(now: Instant, at: Instant) -> String {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::{
+        SystemInformation::GetSystemTimeAsFileTime,
+        Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+    };
+    unsafe {
+        let mut file = FILETIME::default();
+        GetSystemTimeAsFileTime(&mut file);
+        let ticks = (u64::from(file.dwHighDateTime) << 32) | u64::from(file.dwLowDateTime);
+        let ticks = ticks.saturating_sub(now.duration_since(at).as_secs() * 10_000_000);
+        let file = FILETIME {
+            dwLowDateTime: ticks as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        let mut utc = SYSTEMTIME::default();
+        let mut local = SYSTEMTIME::default();
+        if FileTimeToSystemTime(&file, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+        {
+            return format!("{:02}:{:02}", local.wHour, local.wMinute);
+        }
+    }
+    "—".into()
 }
 
 fn draw_segment(canvas: &Canvas, path: &[(i32, i32)]) {

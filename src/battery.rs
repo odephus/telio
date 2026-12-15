@@ -6,7 +6,6 @@ pub const HISTORY_WINDOW: Duration = Duration::from_secs(3600);
 const INTERVAL: Duration = Duration::from_secs(60);
 const LINK_GAP: Duration = Duration::from_secs(12);
 const MAX_SAMPLES: usize = 61;
-pub const LIMITS: [Option<u8>; 6] = [None, Some(10), Some(15), Some(20), Some(25), Some(30)];
 
 #[derive(Clone, Copy)]
 pub struct Reading {
@@ -19,6 +18,14 @@ pub struct Sample {
     pub at: Instant,
     pub level: u8,
     pub starts_segment: bool,
+    pub event: Option<Event>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Plugged,
+    Unplugged,
+    Disconnected,
 }
 
 #[derive(Default)]
@@ -30,6 +37,17 @@ pub struct History {
 
 impl History {
     pub fn interrupt(&mut self) {
+        if !self.interrupted
+            && let Some(reading) = self.latest
+            && let Some(level) = reading.data.battery
+        {
+            self.push(Sample {
+                at: Instant::now(),
+                level,
+                starts_segment: true,
+                event: Some(Event::Disconnected),
+            });
+        }
         self.interrupted = true;
     }
 
@@ -39,12 +57,26 @@ impl History {
         let Some(level) = reading.data.battery else {
             return changed;
         };
-        let starts_segment = std::mem::take(&mut self.interrupted)
+        let was_interrupted = std::mem::take(&mut self.interrupted);
+        let event = if was_interrupted {
+            None
+        } else {
+            match previous
+                .and_then(|value| value.data.plugged())
+                .zip(reading.data.plugged())
+            {
+                Some((false, true)) => Some(Event::Plugged),
+                Some((true, false)) => Some(Event::Unplugged),
+                _ => None,
+            }
+        };
+        let starts_segment = was_interrupted
             || previous.is_none_or(|previous| {
                 previous.data.battery.is_none()
                     || reading.at.duration_since(previous.at) >= LINK_GAP
             });
         if !starts_segment
+            && event.is_none()
             && self
                 .samples
                 .back()
@@ -53,20 +85,25 @@ impl History {
             return changed;
         }
 
+        self.push(Sample {
+            at: reading.at,
+            level,
+            starts_segment,
+            event,
+        });
+        true
+    }
+
+    fn push(&mut self, sample: Sample) {
         while self.samples.len() == MAX_SAMPLES
             || self
                 .samples
                 .front()
-                .is_some_and(|sample| reading.at.duration_since(sample.at) > HISTORY_WINDOW)
+                .is_some_and(|old| sample.at.duration_since(old.at) > HISTORY_WINDOW)
         {
             self.samples.pop_front();
         }
-        self.samples.push_back(Sample {
-            at: reading.at,
-            level,
-            starts_segment,
-        });
-        true
+        self.samples.push_back(sample);
     }
 
     pub fn graph(&self, now: Instant) -> Vec<Sample> {
@@ -79,12 +116,13 @@ impl History {
         if let Some(reading) = self.latest
             && let Some(level) = reading.data.battery
             && now.duration_since(reading.at) <= HISTORY_WINDOW
-            && graph.last().is_none_or(|sample| sample.at != reading.at)
+            && graph.last().is_none_or(|sample| sample.at < reading.at)
         {
             graph.push(Sample {
                 at: reading.at,
                 level,
                 starts_segment: graph.is_empty(),
+                event: None,
             });
         }
         graph
@@ -112,7 +150,7 @@ impl LowBattery {
     pub fn observe(&mut self, reading: Telemetry) -> Option<u8> {
         let limit = self.limit?;
         let level = reading.battery?;
-        if level > limit + 2 {
+        if level >= limit.saturating_add(3).min(100) {
             self.notified = false;
         }
         let on_battery = reading
@@ -124,6 +162,70 @@ impl LowBattery {
         if !self.notified && on_battery && level <= limit {
             self.notified = true;
             return Some(level);
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChargeSummary {
+    pub elapsed: Duration,
+    pub start: u8,
+    pub end: u8,
+    pub partial: bool,
+}
+
+#[derive(Default)]
+pub struct Charging {
+    state: Option<bool>,
+    session: Option<(Instant, u8, bool)>,
+    pub summary: Option<ChargeSummary>,
+    target: Option<u8>,
+    notified: bool,
+}
+
+impl Charging {
+    pub fn clear(&mut self) {
+        *self = Self {
+            target: self.target,
+            ..Self::default()
+        };
+    }
+    pub fn set_target(&mut self, target: Option<u8>) {
+        if self.target != target {
+            self.target = target;
+            self.notified = false;
+        }
+    }
+
+    pub fn interrupt(&mut self) {
+        self.session = None;
+        self.state = None;
+    }
+
+    pub fn observe(&mut self, reading: Reading) -> Option<u8> {
+        let (Some(plugged), Some(level)) = (reading.data.plugged(), reading.data.battery) else {
+            return None;
+        };
+        let before = self.state.replace(plugged);
+        if plugged {
+            if self.session.is_none() {
+                self.session = Some((reading.at, level, before != Some(false)));
+            }
+            if !self.notified && self.target.is_some_and(|target| level >= target) {
+                self.notified = true;
+                return Some(level);
+            }
+        } else {
+            self.notified = false;
+            if let Some((start, start_level, partial)) = self.session.take() {
+                self.summary = Some(ChargeSummary {
+                    elapsed: reading.at.duration_since(start),
+                    start: start_level,
+                    end: level,
+                    partial,
+                });
+            }
         }
         None
     }
@@ -143,6 +245,7 @@ mod tests {
             ringer: None,
             dnd: None,
             volumes: [None; 4],
+            ..Telemetry::default()
         }
     }
 
@@ -193,7 +296,33 @@ mod tests {
         let now = start + Duration::from_secs(4);
         history.record(Reading { at: now, data });
         let graph = history.graph(now);
-        assert_eq!(graph.len(), 2);
-        assert!(graph[1].starts_segment);
+        assert_eq!(graph.len(), 3);
+        assert_eq!(graph[1].event, Some(Event::Disconnected));
+        assert!(graph[2].starts_segment);
+    }
+
+    #[test]
+    fn charge_target_notifies_once_and_summarizes_observed_session() {
+        let start = Instant::now();
+        let mut charging = Charging::default();
+        charging.set_target(Some(80));
+        let at = |minutes: u64, level, power| Reading {
+            at: start + Duration::from_secs(minutes * 60),
+            data: data(level, power),
+        };
+        assert_eq!(charging.observe(at(0, 24, Power::Unplugged)), None);
+        assert_eq!(charging.observe(at(1, 24, Power::Charging)), None);
+        assert_eq!(charging.observe(at(42, 80, Power::Charging)), Some(80));
+        assert_eq!(charging.observe(at(43, 81, Power::Charging)), None);
+        assert_eq!(charging.observe(at(43, 81, Power::Unplugged)), None);
+        assert_eq!(
+            charging.summary,
+            Some(ChargeSummary {
+                elapsed: Duration::from_secs(42 * 60),
+                start: 24,
+                end: 81,
+                partial: false
+            })
+        );
     }
 }

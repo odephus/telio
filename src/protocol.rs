@@ -24,6 +24,82 @@ pub enum Source {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Finder {
+    #[default]
+    Disabled,
+    Ready,
+    Ringing,
+    Muted,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Accessory {
+    name: [u8; 32],
+    len: u8,
+    pub level: Option<u8>,
+}
+
+impl Accessory {
+    pub fn new(name: &str, level: Option<u8>) -> Self {
+        let mut accessory = Self {
+            level,
+            ..Self::default()
+        };
+        let length = name.floor_char_boundary(name.len().min(accessory.name.len()));
+        accessory.name[..length].copy_from_slice(&name.as_bytes()[..length]);
+        accessory.len = length as u8;
+        accessory
+    }
+
+    pub fn name(&self) -> &str {
+        std::str::from_utf8(&self.name[..self.len.into()]).unwrap_or("")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhoneInfo {
+    pub screen: Option<bool>,
+    pub network: u8,
+    pub route: u8,
+    pub headphones: bool,
+    pub finder: Finder,
+    pub accessories: [Accessory; 4],
+}
+
+impl PhoneInfo {
+    fn parse(line: &[u8]) -> Option<Self> {
+        let mut fields = std::str::from_utf8(line).ok()?.split('|');
+        let screen = match fields.next()? {
+            "0" => Some(false),
+            "1" => Some(true),
+            "-1" => None,
+            _ => return None,
+        };
+        let network = fields.next()?.parse::<u8>().ok()?.min(5);
+        let route = fields.next()?.parse::<u8>().ok()?.min(4);
+        let headphones = flag(fields.next()?.parse().ok()?)?;
+        let finder = match fields.next()? {
+            "0" => Finder::Disabled,
+            "1" => Finder::Ready,
+            "2" => Finder::Ringing,
+            "3" => Finder::Muted,
+            _ => return None,
+        };
+        if fields.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            screen,
+            network,
+            route,
+            headphones,
+            finder,
+            ..Self::default()
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BatteryDetails {
     pub temperature: Option<i16>,
     pub source: Option<Source>,
@@ -58,7 +134,7 @@ impl BatteryDetails {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Telemetry {
     pub battery: Option<u8>,
     pub details: BatteryDetails,
@@ -67,10 +143,11 @@ pub struct Telemetry {
     pub ringer: Option<Ringer>,
     pub dnd: Option<bool>,
     pub volumes: [Option<u8>; 4],
+    pub phone: PhoneInfo,
 }
 
 impl Telemetry {
-    fn parse(frame: &[u8], details: BatteryDetails) -> Option<Self> {
+    fn parse(frame: &[u8], details: BatteryDetails, phone: PhoneInfo) -> Option<Self> {
         let mut fields = std::str::from_utf8(frame).ok()?.split('|');
         if fields.next()? != "TELIO/1" {
             return None;
@@ -112,7 +189,15 @@ impl Telemetry {
             ringer,
             dnd,
             volumes,
+            phone,
         })
+    }
+
+    pub fn plugged(self) -> Option<bool> {
+        if let Some(source) = self.details.source {
+            return Some(source != Source::Battery);
+        }
+        self.power.map(|power| power != Power::Unplugged)
     }
 }
 
@@ -133,17 +218,19 @@ fn flag(value: i16) -> Option<bool> {
 }
 
 pub struct Framer {
-    line: [u8; 64],
+    line: [u8; 112],
     length: usize,
     details: BatteryDetails,
+    phone: PhoneInfo,
 }
 
 impl Default for Framer {
     fn default() -> Self {
         Self {
-            line: [0; 64],
+            line: [0; 112],
             length: 0,
             details: BatteryDetails::default(),
+            phone: PhoneInfo::default(),
         }
     }
 }
@@ -152,14 +239,42 @@ impl Framer {
     pub fn push(&mut self, byte: u8) -> Option<Telemetry> {
         if byte == b'\n' {
             let length = std::mem::take(&mut self.length);
-            let previous_details = std::mem::take(&mut self.details);
-            let line = self.line.get(..length)?;
+            let Some(line) = self.line.get(..length) else {
+                self.details = BatteryDetails::default();
+                self.phone = PhoneInfo::default();
+                return None;
+            };
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if let Some(extension) = line.strip_prefix(b"TELIO/P|") {
                 self.details = BatteryDetails::parse(extension).unwrap_or_default();
                 return None;
             }
-            return Telemetry::parse(line, previous_details);
+            if let Some(extension) = line.strip_prefix(b"TELIO/I|") {
+                self.phone = PhoneInfo::parse(extension).unwrap_or_default();
+                return None;
+            }
+            if let Some(extension) = line.strip_prefix(b"TELIO/A|") {
+                if let Some((level, name)) = std::str::from_utf8(extension)
+                    .ok()
+                    .and_then(|line| line.split_once('|'))
+                    && let Some(level) = level.parse().ok().and_then(percent)
+                    && !name.is_empty()
+                    && !name.contains(|c: char| c.is_control() || c == '|')
+                    && let Some(slot) = self
+                        .phone
+                        .accessories
+                        .iter_mut()
+                        .find(|entry| entry.len == 0)
+                {
+                    *slot = Accessory::new(name, level);
+                }
+                return None;
+            }
+            return Telemetry::parse(
+                line,
+                std::mem::take(&mut self.details),
+                std::mem::take(&mut self.phone),
+            );
         }
         if let Some(slot) = self.line.get_mut(self.length) {
             *slot = byte;
@@ -197,6 +312,7 @@ mod tests {
                 ringer: Some(Ringer::Vibrate),
                 dnd: Some(false),
                 volumes: [Some(64), Some(42), Some(28), Some(80)],
+                phone: PhoneInfo::default(),
             }
         );
         assert_eq!(readings[1].power, Some(Power::Full));
@@ -222,6 +338,24 @@ mod tests {
         );
         assert_eq!(frames[1].details, BatteryDetails::default());
         assert_eq!(frames[2].details, BatteryDetails::default());
+    }
+
+    #[test]
+    fn phone_state_and_accessories_are_bounded_and_do_not_leak_to_old_frames() {
+        let mut framer = Framer::default();
+        let stream = "TELIO/I|1|2|2|1|1\nTELIO/A|64|Kablosuz kulaklık\nTELIO/A|-1|Saat\nTELIO/A|144|Hatalı\nTELIO/1|76|1|0|1|0|1|2|3|4\nTELIO/1|75|0|0|1|0|1|2|3|4\n";
+        let readings: Vec<_> = stream
+            .bytes()
+            .filter_map(|byte| framer.push(byte))
+            .collect();
+        assert_eq!(readings.len(), 2);
+        assert_eq!(readings[0].phone.screen, Some(true));
+        assert_eq!(readings[0].phone.finder, Finder::Ready);
+        assert_eq!(readings[0].phone.accessories[0].name(), "Kablosuz kulaklık");
+        assert_eq!(readings[0].phone.accessories[0].level, Some(64));
+        assert_eq!(readings[0].phone.accessories[1].level, None);
+        assert_eq!(readings[0].phone.accessories[2], Accessory::default());
+        assert_eq!(readings[1].phone, PhoneInfo::default());
     }
 
     #[test]

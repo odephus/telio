@@ -7,16 +7,18 @@ Windows için Rust tabanlı, üstte kalabilen bir Android durum widget’ı. Pil
 1. `dist/Telio-Android.apk` dosyasını telefona kopyala, kur ve **Telio**’yu aç.
 2. Windows’un **Bluetooth ve cihazlar** ayarlarından telefonunu eşleştir.
 3. Telefonda **Bilgisayar seç** düğmesine bas, istenen **Yakındaki Cihazlar** iznini ver ve eşleştirdiğin Windows bilgisayarını seç. Ardından **Paylaşımı başlat** düğmesine bas.
-4. Bilgisayarda `dist/Telio-1.1.exe` dosyasını aç. **Telefon seç** menüsünden telefonunu seç.
+4. Bilgisayarda `dist/Telio-1.2.exe` dosyasını aç. **Telefon seç** menüsünden telefonunu seç. Telio, son başarılı bağlantıyı sonraki açılışta yeniden dener.
 
 Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm ve üzerinden geçen süre görünür. Telio yeniden bağlanmayı dener. Paylaşımı telefondaki **Paylaşımı durdur** düğmesinden veya Telio bildiriminden kapatabilirsin.
 
 ## Widget kullanımı
 
-- Başlıktaki görünüm düğmesi veya `F3`, mini mod ile tam görünüm arasında geçiş yapar. `F2` üstte kalmayı açar veya kapatır. `Enter` cihaz menüsünü açar.
-- **Tepsiye gizle** menüsü widget’ı saklar. Sistem tepsisindeki Telio simgesinin üzerine gelerek pil durumuna bakabilir, simgeye tıklayarak widget’ı açabilirsin. Simge, Windows’ta **Gizli simgeleri göster** alanında da görünebilir.
-- Cihaz menüsündeki **Düşük pil uyarısı** varsayılan olarak %20’de Windows bildirimi gösterir. Eşiği değiştirebilir veya uyarıyı kapatabilirsin. Telefon şarjdan ayrılmışken uyarı verilir. Uyarının yeniden tetiklenmesi için pil, seçili eşiğin en az üç puan üzerine çıkmalıdır.
-- **Son 1 saat** grafiği o oturumdaki pil ölçümlerini gösterir. Bağlantı kesintilerinde çizgi bölünür. Grafik ve ölçümler bellekte tutulur. Mini mod, üstte kalma ve uyarı eşiği Windows kullanıcı ayarlarına kaydedilir.
+- `F3` tam görünüm ile mini mod arasında geçiş yapar. **Mini modda göster** menüsünden sıcaklık, zil modu, şarj kaynağı, ekran, ağ veya ses çıkışını seçebilirsin. `F2` üstte kalmayı değiştirir. `Enter` cihaz menüsünü açar.
+- Başlıktaki **×** widget’ı tepsiye gizler. Tepsi simgesi pil yüzdesini, şarjdayken de küçük bir şimşeği gösterir. Simgeye tıklayarak widget’ı geri açabilirsin. Bazı Windows kurulumlarında simge **Gizli simgeleri göster** alanındadır. Uygulamadan çıkmak için **Telio’dan çık** seçeneğini kullan.
+- **Düşük pil uyarısı** için 1–99 arası özel bir yüzde girilebilir. Varsayılan %20’dir. **Şarj hedefi** 1–100 arasında seçilebilir ve bir şarj seansında bir kez bildirim verir. Alanı boş bırakarak ilgili bildirimi kapatabilirsin.
+- **Son 1 saat** grafiğinde şarja takma, çıkarma ve bağlantı kesilmesi işaretlenir. Ölçümün üzerine geldiğinde saat ve yüzde görünür. Son gözlenen şarj seansının süresi ve başlangıç/bitiş yüzdesi altta gösterilir. Grafik geçmişi oturum boyunca bellekte tutulur.
+- Global kısayol varsayılan olarak `Ctrl+Alt+T` ve menüden değiştirilebilir. Widget aynı ekrandaki tam ekran uygulamaların arkasına çekilir ve tam ekran kapanınca geri gelir. **Bağlantı teşhisi** eşleştirme, Bluetooth bağlantısı ve veri aşamalarını gösterir.
+- Telefonu çaldırmak için Android’de **Bu bilgisayar telefonu çaldırabilsin** seçeneğini aç. Windows menüsünden **Telefonu çaldır** seçeneği, bağlı telefonda on saniyelik bir ses başlatır. İki uygulamadan da durdurabilirsin. Sessiz mod ve Rahatsız Etmeyin durumu dikkate alınır.
 
 ## Uyumluluk
 
@@ -24,9 +26,17 @@ Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm 
 - Android 6.0 veya üzeri ve Bluetooth Classic (RFCOMM). Telefon uygulaması Java ve Android’in yerleşik API’leriyle çalıştığından APK işlemci mimarisine bağlı değildir.
 - Android ses seviyelerini, cihazın ses kademelerine göre yüzdeye çevirir. Android bazı cihazlarda zil ve bildirim kademelerini birlikte yönetir. Okunamayan değerler `—` olarak görünür.
 - Önceki Android ve Windows sürümleri pil yüzdesi ve ses bilgilerini birbirinden okumaya devam eder. Sıcaklık ve şarj kaynağı için hem widget’ı hem APK’yı güncelle.
+- Ekran ve ağ türü Android’in sistem durumundan okunur. Medya çıkışının seçili yolu Android 13 ve üzerinde raporlanır. Daha eski sürümler Bluetooth ses cihazı bağlantısını bildirebilir.
+- Aksesuar listesi paylaşım için seçtiğin bilgisayarı içermez. Telio, Android’in bildirdiği aksesuar pil değerlerini ve uygun bağlı cihazlarda BLE Battery Service verisini okur. Pilini paylaşmayan aksesuarlar `—` ile görünür.
 - Telefon, seçtiğin eşleştirilmiş bilgisayara verileri şifreli Bluetooth bağlantısıyla gönderir. Ekran kilitliyken veri iletiminin sürmesi için uygulama, bilgisayar bağlıyken telefonu kısmi uyanık tutar.
 
-`Telio-1.1.exe --demo` örnek verilerle widget’ı açar.
+`Telio-1.2.exe --demo` örnek verilerle widget’ı açar.
+
+## GitHub sürümleri
+
+**GitHub güncellemeleri** menüsünde el ile kontrol edebilir, kararlı kanalı veya rolling deneme kanalını açabilirsin. Otomatik kontrol seçilen kanalda açılışta ve altı saatte bir çalışır. Yeni Windows paketi indirilir ve GitHub’ın SHA-256 değeriyle doğrulanır. Kurulum, yeniden başlatma onayıyla yapılır. Özel depoya erişim için Git for Windows’un mevcut GitHub oturumu kullanılır.
+
+GitHub Actions `v1.2.1` veya `v1.2.1-preview.1` biçimindeki etiketlerden Windows paketini üretir. Android APK’sını aynı yerel anahtarla imzalayıp sürüme ekle. Android imza anahtarı, yerel paketler ve derleme çıktıları Git kapsamı dışındadır.
 
 ## Kaynaktan derleme
 

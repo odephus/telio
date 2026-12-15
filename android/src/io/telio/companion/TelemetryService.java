@@ -18,7 +18,9 @@ import android.os.Looper;
 import android.os.PowerManager;
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 public final class TelemetryService extends Service {
@@ -33,9 +35,13 @@ public final class TelemetryService extends Service {
     // The service and activity share a process. State and the visible listener live on its main thread.
     static State state = IDLE;
     static Runnable onStateChanged;
+    private static FindTone activeFinder;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Session session;
+    private final FindTone finder = new FindTone(this);
+
+    static void stopFinder() { if (activeFinder != null) activeFinder.stop(); }
 
     static final class State {
         final boolean running;
@@ -75,6 +81,7 @@ public final class TelemetryService extends Service {
                 return START_NOT_STICKY;
             }
             startForeground(NOTIFICATION, notification());
+            activeFinder = finder;
             session = new Session(bluetooth, approved);
             publish(new State(true, "Bluetooth başlatılıyor…"));
             session.worker.start();
@@ -109,6 +116,8 @@ public final class TelemetryService extends Service {
     }
 
     @Override public void onDestroy() {
+        if (activeFinder == finder) activeFinder = null;
+        finder.stop();
         if (session != null) {
             session.close();
             session = null;
@@ -166,10 +175,16 @@ public final class TelemetryService extends Service {
             PowerManager manager = getSystemService(PowerManager.class);
             PowerManager.WakeLock wake = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Telio:activeLink");
             wake.acquire();
-            try {
+            try (Accessories accessories = new Accessories(TelemetryService.this, bluetooth, approved)) {
                 OutputStream output = socket.getOutputStream();
+                InputStream input = socket.getInputStream();
+                PhoneStatus phone = new PhoneStatus(TelemetryService.this);
+                Commands commands = new Commands();
                 status("Bağlı · Durum paylaşılıyor");
                 while (!stopping) {
+                    commands.read(input, finder);
+                    output.write(phone.read(finder.status()).getBytes(StandardCharsets.US_ASCII));
+                    output.write(accessories.read().getBytes(StandardCharsets.UTF_8));
                     output.write(telemetry.read());
                     output.flush();
                     Thread.sleep(3000);
@@ -179,6 +194,7 @@ public final class TelemetryService extends Service {
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
             } finally {
+                finder.stop();
                 wake.release();
             }
         }
@@ -200,6 +216,29 @@ public final class TelemetryService extends Service {
             worker.interrupt();
             closeQuietly(openServer);
             closeQuietly(openClient);
+        }
+    }
+
+    private static final class Commands {
+        private final StringBuilder line = new StringBuilder(24);
+        private boolean overflow;
+
+        void read(InputStream input, FindTone finder) throws IOException {
+            int bytes = Math.min(96, input.available());
+            for (int i = 0; i < bytes; i++) {
+                int next = input.read();
+                if (next < 0) throw new IOException("Bluetooth link closed");
+                if (next == '\n') {
+                    if (!overflow && "TELIO/FIND".contentEquals(line)) finder.play();
+                    if (!overflow && "TELIO/SILENCE".contentEquals(line)) finder.stop();
+                    line.setLength(0);
+                    overflow = false;
+                } else if (line.length() < 24) {
+                    line.append((char)next);
+                } else {
+                    overflow = true;
+                }
+            }
         }
     }
 

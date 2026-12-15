@@ -1,5 +1,5 @@
-use crate::battery::{History, LowBattery, Reading, Sample};
-use crate::protocol::Framer;
+use crate::battery::{ChargeSummary, Charging, History, LowBattery, Reading, Sample};
+use crate::protocol::{Finder, Framer};
 use std::io;
 use std::mem::size_of;
 use std::ptr::null_mut;
@@ -77,6 +77,26 @@ pub enum Status {
     Retrying,
 }
 
+#[derive(Clone, Copy)]
+pub enum Notice {
+    Low(u8),
+    Target(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Adapter(Option<i32>),
+    Connection(Option<i32>),
+    Data,
+    Disconnected,
+}
+
+#[derive(Clone, Copy)]
+pub enum FindCommand {
+    Play,
+    Stop,
+}
+
 #[derive(Default)]
 struct Link {
     device: Option<Device>,
@@ -84,7 +104,10 @@ struct Link {
     status: Status,
     history: History,
     alert: LowBattery,
-    pending_alert: Option<u8>,
+    pending_alert: Option<Notice>,
+    charging: Charging,
+    failure: Option<Failure>,
+    find: Option<FindCommand>,
 }
 
 pub struct Snapshot {
@@ -92,6 +115,8 @@ pub struct Snapshot {
     pub status: Status,
     pub latest: Option<Reading>,
     pub graph: Vec<Sample>,
+    pub summary: Option<ChargeSummary>,
+    pub failure: Option<Failure>,
 }
 
 pub struct Connection {
@@ -121,9 +146,13 @@ impl Connection {
             link.history = History::default();
             link.alert.reset();
             link.pending_alert = None;
+            link.charging.clear();
         } else if link.status == Status::Live {
             link.history.interrupt();
+            link.charging.interrupt();
         }
+        link.failure = None;
+        link.find = None;
         link.status = if device.is_some() {
             Status::Connecting
         } else {
@@ -145,6 +174,8 @@ impl Connection {
             } else {
                 Vec::new()
             },
+            summary: link.charging.summary,
+            failure: link.failure,
         }
     }
 
@@ -155,11 +186,38 @@ impl Connection {
         if link.status == Status::Live
             && let Some(reading) = link.history.latest
         {
-            link.pending_alert = link.alert.observe(reading.data);
+            link.pending_alert = link.alert.observe(reading.data).map(Notice::Low);
         }
     }
 
-    pub fn take_alert(&self) -> Option<u8> {
+    pub fn set_target(&self, target: Option<u8>) {
+        let mut link = self.link.lock().unwrap();
+        link.charging.set_target(target);
+        if link.status == Status::Live
+            && let Some(reading) = link.history.latest
+            && let Some(level) = link.charging.observe(reading)
+        {
+            link.pending_alert = Some(Notice::Target(level));
+        }
+    }
+
+    pub fn find(&self, command: FindCommand) -> bool {
+        let mut link = self.link.lock().unwrap();
+        if link.status == Status::Live
+            && link.history.latest.is_some_and(|reading| {
+                matches!(
+                    (command, reading.data.phone.finder),
+                    (FindCommand::Play, Finder::Ready) | (FindCommand::Stop, Finder::Ringing)
+                )
+            })
+        {
+            link.find = Some(command);
+            return true;
+        }
+        false
+    }
+
+    pub fn take_alert(&self) -> Option<Notice> {
         self.link.lock().unwrap().pending_alert.take()
     }
 
@@ -172,6 +230,8 @@ impl Connection {
         if link.generation == generation && link.status != status {
             if link.status == Status::Live {
                 link.history.interrupt();
+                link.charging.interrupt();
+                link.find = None;
             }
             link.status = status;
             drop(link);
@@ -187,13 +247,75 @@ impl Connection {
         let changed = link.history.record(reading);
         let arrived = link.status != Status::Live;
         link.status = Status::Live;
-        let alert = link.alert.observe(reading.data);
+        link.failure = None;
+        let low = link.alert.observe(reading.data).map(Notice::Low);
+        let target = link.charging.observe(reading).map(Notice::Target);
+        let alert = low.or(target);
         if alert.is_some() {
             link.pending_alert = alert;
         }
         drop(link);
         if changed || arrived || alert.is_some() {
             notify();
+        }
+    }
+
+    fn attempt(
+        &self,
+        device: &Device,
+        generation: u64,
+        notify: &impl Fn(),
+        received: &mut bool,
+    ) -> Failure {
+        let _winsock = match Winsock::start() {
+            Ok(winsock) => winsock,
+            Err(error) => return Failure::Adapter(error.raw_os_error()),
+        };
+        let socket = match Socket::connect(device.address, || self.current(generation)) {
+            Ok(socket) => socket,
+            Err(error) => return Failure::Connection(error.raw_os_error()),
+        };
+        self.update(generation, Status::Waiting, notify);
+        let mut framer = Framer::default();
+        let mut last_packet = Instant::now();
+        let mut buffer = [0; 512];
+        while self.current(generation) && last_packet.elapsed() < STALE_AFTER {
+            let command = {
+                let mut link = self.link.lock().unwrap();
+                if link.generation != generation {
+                    break;
+                }
+                link.find.take()
+            };
+            if let Some(command) = command
+                && socket.send_command(command).is_err()
+            {
+                break;
+            }
+            match socket.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(length) => {
+                    for packet in buffer[..length].iter().filter_map(|&b| framer.push(b)) {
+                        *received = true;
+                        last_packet = Instant::now();
+                        self.record(
+                            generation,
+                            Reading {
+                                at: last_packet,
+                                data: packet,
+                            },
+                            notify,
+                        );
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                Err(_) => break,
+            }
+        }
+        if *received && last_packet.elapsed() < STALE_AFTER {
+            Failure::Disconnected
+        } else {
+            Failure::Data
         }
     }
 
@@ -215,33 +337,11 @@ impl Connection {
             }
             self.update(generation, Status::Connecting, notify);
             let mut received = false;
-            if let Ok(_winsock) = Winsock::start()
-                && let Ok(socket) = Socket::connect(device.address, || self.current(generation))
+            let failure = self.attempt(&device, generation, notify, &mut received);
             {
-                self.update(generation, Status::Waiting, notify);
-                let mut framer = Framer::default();
-                let mut last_packet = Instant::now();
-                let mut buffer = [0; 256];
-                while self.current(generation) && last_packet.elapsed() < STALE_AFTER {
-                    match socket.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(length) => {
-                            for packet in buffer[..length].iter().filter_map(|&b| framer.push(b)) {
-                                received = true;
-                                last_packet = Instant::now();
-                                self.record(
-                                    generation,
-                                    Reading {
-                                        at: last_packet,
-                                        data: packet,
-                                    },
-                                    notify,
-                                );
-                            }
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
-                        Err(_) => break,
-                    }
+                let mut link = self.link.lock().unwrap();
+                if link.generation == generation {
+                    link.failure = Some(failure);
                 }
             }
             if received {
@@ -372,6 +472,36 @@ impl Socket {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             Ok(check(recv(self.0, buffer.as_mut_ptr(), buffer.len() as i32, 0))? as usize)
+        }
+    }
+
+    fn send_command(&self, command: FindCommand) -> io::Result<()> {
+        let mut bytes = match command {
+            FindCommand::Play => b"TELIO/FIND\n".as_slice(),
+            FindCommand::Stop => b"TELIO/SILENCE\n".as_slice(),
+        };
+        let started = Instant::now();
+        while !bytes.is_empty() && started.elapsed() < Duration::from_secs(2) {
+            let mut ready = self.set();
+            let timeout = TIMEVAL {
+                tv_sec: 0,
+                tv_usec: 250_000,
+            };
+            unsafe {
+                if check(select(0, null_mut(), &mut ready, null_mut(), &timeout))? == 0 {
+                    continue;
+                }
+                let written = check(send(self.0, bytes.as_ptr(), bytes.len() as i32, 0))? as usize;
+                if written == 0 {
+                    break;
+                }
+                bytes = &bytes[written..];
+            }
+        }
+        if bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::WriteZero.into())
         }
     }
 }
