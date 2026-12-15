@@ -43,6 +43,8 @@ const UPDATE_EVENT: u32 = WM_APP + 3;
 const AGE_TIMER: usize = 1;
 const FULLSCREEN_TIMER: usize = 2;
 const UPDATE_TIMER: usize = 3;
+const FULLSCREEN_SETTLE_TIMER: usize = 4;
+const FULLSCREEN_SETTLE_MS: u32 = 350;
 const GLOBAL_KEY: i32 = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
@@ -113,6 +115,12 @@ fn action_at(mini: bool, x: i32, y: i32) -> Option<Action> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Foreground {
+    window: HWND,
+    fullscreen: bool,
+}
+
 struct Widget {
     dpi: Cell<u32>,
     settings: Cell<Settings>,
@@ -126,6 +134,7 @@ struct Widget {
     age_timer: Cell<bool>,
     full_hidden: Cell<bool>,
     full_override: Cell<bool>,
+    full_candidate: Cell<Option<(Foreground, Instant)>>,
     graph_hover: Cell<Option<i32>>,
     missing_phone: Cell<bool>,
     active_shortcut: Cell<Option<Shortcut>>,
@@ -260,7 +269,7 @@ fn open(demo: bool, settings: Settings) -> Result<(), ()> {
         let mut area = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
         let window = CreateWindowExW(
-            WS_EX_APPWINDOW | if settings.pinned { WS_EX_TOPMOST } else { 0 },
+            WS_EX_TOOLWINDOW | if settings.pinned { WS_EX_TOPMOST } else { 0 },
             class.lpszClassName,
             w!("Telio"),
             WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
@@ -310,6 +319,7 @@ fn open(demo: bool, settings: Settings) -> Result<(), ()> {
             age_timer: Cell::new(false),
             full_hidden: Cell::new(false),
             full_override: Cell::new(false),
+            full_candidate: Cell::new(None),
             graph_hover: Cell::new(None),
             missing_phone: Cell::new(false),
             active_shortcut: Cell::new(None),
@@ -325,8 +335,8 @@ fn open(demo: bool, settings: Settings) -> Result<(), ()> {
             size_of::<i32>() as u32,
         );
         SetWindowLongPtrW(window, GWLP_USERDATA, (&widget as *const Widget) as isize);
+        register_tray(window, &widget);
         ShowWindow(window, SW_SHOWNORMAL);
-        widget.tray.add(window);
         register_shortcut(window, &widget, settings.shortcut);
         set_fullscreen_timer(window, &widget);
         if !demo {
@@ -388,6 +398,10 @@ unsafe extern "system" fn window_proc(
             LINK_CHANGED => sync(window, widget),
             WM_TIMER if wparam == AGE_TIMER => sync(window, widget),
             WM_TIMER if wparam == FULLSCREEN_TIMER => fullscreen_tick(window, widget),
+            WM_TIMER if wparam == FULLSCREEN_SETTLE_TIMER => {
+                KillTimer(window, FULLSCREEN_SETTLE_TIMER);
+                fullscreen_tick(window, widget);
+            }
             WM_TIMER if wparam == UPDATE_TIMER => check_update(window, widget, false),
             UPDATE_EVENT => {
                 sync(window, widget);
@@ -421,9 +435,11 @@ unsafe extern "system" fn window_proc(
                 _ => (),
             },
             event if event != 0 && event == widget.taskbar_created => {
-                widget.tray.add(window);
+                register_tray(window, widget);
                 if !widget.tray.registered() && IsWindowVisible(window) == 0 {
-                    show(window);
+                    widget.full_hidden.set(false);
+                    reset_fullscreen_candidate(window, widget);
+                    ShowWindow(window, SW_SHOWNOACTIVATE);
                 }
                 sync(window, widget);
             }
@@ -558,12 +574,7 @@ fn activate(window: HWND, widget: &Widget, action: Action) {
                 );
                 redraw(window);
             }
-            Action::Minimize => {
-                ShowWindow(window, SW_MINIMIZE);
-            }
-            Action::Close => {
-                hide(window, widget);
-            }
+            Action::Minimize | Action::Close => hide(window, widget),
             Action::Devices => show_menu(window, widget, None),
         }
     }
@@ -619,6 +630,7 @@ fn show(window: HWND) {
 }
 
 fn show_manual(window: HWND, widget: &Widget) {
+    reset_fullscreen_candidate(window, widget);
     if widget.full_hidden.replace(false) {
         widget.full_override.set(true);
     }
@@ -626,6 +638,7 @@ fn show_manual(window: HWND, widget: &Widget) {
 }
 
 fn hide(window: HWND, widget: &Widget) {
+    reset_fullscreen_candidate(window, widget);
     widget.full_hidden.set(false);
     unsafe {
         ShowWindow(
@@ -636,6 +649,40 @@ fn hide(window: HWND, widget: &Widget) {
                 SW_MINIMIZE
             },
         );
+    }
+}
+
+fn register_tray(window: HWND, widget: &Widget) {
+    widget.tray.add(window);
+    unsafe {
+        let previous = GetWindowLongW(window, GWL_EXSTYLE) as u32;
+        let style = previous & !(WS_EX_APPWINDOW | WS_EX_TOOLWINDOW)
+            | if widget.tray.registered() {
+                WS_EX_TOOLWINDOW
+            } else {
+                WS_EX_APPWINDOW
+            };
+        if style == previous {
+            return;
+        }
+        let visible = IsWindowVisible(window) != 0;
+        let minimized = IsIconic(window) != 0;
+        if visible {
+            ShowWindow(window, SW_HIDE);
+        }
+        SetWindowLongW(window, GWL_EXSTYLE, style as i32);
+        SetWindowPos(
+            window,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        if visible && !minimized {
+            ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
     }
 }
 
@@ -670,59 +717,160 @@ fn set_fullscreen_timer(window: HWND, widget: &Widget) {
     unsafe {
         if widget.settings.get().fullscreen {
             SetTimer(window, FULLSCREEN_TIMER, 1100, None);
+            fullscreen_tick(window, widget);
         } else {
             KillTimer(window, FULLSCREEN_TIMER);
+            reset_fullscreen_candidate(window, widget);
+            restore_after_fullscreen(window, widget);
         }
     }
-    fullscreen_tick(window, widget);
 }
 
-fn fullscreen_tick(window: HWND, widget: &Widget) {
+fn reset_fullscreen_candidate(window: HWND, widget: &Widget) {
+    if widget.full_candidate.take().is_some() {
+        unsafe { KillTimer(window, FULLSCREEN_SETTLE_TIMER) };
+    }
+}
+
+fn restore_after_fullscreen(window: HWND, widget: &Widget) {
+    widget.full_override.set(false);
+    if widget.full_hidden.replace(false) {
+        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    }
+}
+
+fn foreground_sample(window: HWND) -> Option<Foreground> {
     unsafe {
         let foreground = GetForegroundWindow();
-        if foreground == window {
-            return;
+        if foreground.is_null() || foreground == window || GetAsyncKeyState(i32::from(VK_MENU)) < 0
+        {
+            return None;
         }
         let mut owner = 0;
         GetWindowThreadProcessId(foreground, &mut owner);
-        if owner == std::process::id() {
-            return;
+        if owner == 0 || owner == std::process::id() {
+            return None;
+        }
+        let mut name = [0; 48];
+        let len = GetClassNameW(foreground, name.as_mut_ptr(), name.len() as i32);
+        if len == 0 {
+            return None;
+        }
+        let has_class = |class: &str| {
+            name[..len as usize]
+                .iter()
+                .copied()
+                .eq(class.encode_utf16())
+        };
+        // The shell can take focus while the user is still choosing a window.
+        if [
+            "#32768",
+            "#32771",
+            "ForegroundStaging",
+            "MultitaskingViewFrame",
+            "Shell_SecondaryTrayWnd",
+            "Shell_TrayWnd",
+            "TaskListThumbnailWnd",
+            "TaskSwitcherWnd",
+            "ThumbnailDeviceHelperWnd",
+            "XamlExplorerHostIslandWindow",
+        ]
+        .into_iter()
+        .any(has_class)
+        {
+            return None;
+        }
+        let mut sample = Foreground {
+            window: foreground,
+            fullscreen: false,
+        };
+        if foreground == GetShellWindow()
+            || foreground == GetDesktopWindow()
+            || has_class("Progman")
+            || has_class("WorkerW")
+        {
+            return Some(sample);
+        }
+        if IsWindowVisible(foreground) == 0 || IsIconic(foreground) != 0 {
+            return None;
+        }
+        let screen = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) != screen
+            || (IsZoomed(foreground) != 0
+                && GetWindowLongW(foreground, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION)
+        {
+            return Some(sample);
         }
         let mut bounds = RECT::default();
         let mut monitor = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let screen = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-        let fullscreen = widget.settings.get().fullscreen
-            && !foreground.is_null()
-            && MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) == screen
-            && GetMonitorInfoW(screen, &mut monitor) != 0
-            && (DwmGetWindowAttribute(
+        if GetMonitorInfoW(screen, &mut monitor) == 0
+            || (DwmGetWindowAttribute(
                 foreground,
                 DWMWA_EXTENDED_FRAME_BOUNDS as u32,
                 (&mut bounds as *mut RECT).cast(),
                 size_of::<RECT>() as u32,
-            ) == 0
-                || GetWindowRect(foreground, &mut bounds) != 0)
-            && !(IsZoomed(foreground) != 0
-                && GetWindowLongW(foreground, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION)
-            && bounds.left <= monitor.rcMonitor.left
+            ) != 0
+                && GetWindowRect(foreground, &mut bounds) == 0)
+        {
+            return None;
+        }
+        sample.fullscreen = bounds.left <= monitor.rcMonitor.left
             && bounds.top <= monitor.rcMonitor.top
             && bounds.right >= monitor.rcMonitor.right
             && bounds.bottom >= monitor.rcMonitor.bottom;
-        if fullscreen {
-            if !widget.full_override.get() && IsWindowVisible(window) != 0 && IsIconic(window) == 0
-            {
-                widget.full_hidden.set(true);
-                ShowWindow(window, SW_HIDE);
-            }
-        } else {
-            widget.full_override.set(false);
-            if widget.full_hidden.replace(false) {
-                ShowWindow(window, SW_SHOWNOACTIVATE);
-            }
+        Some(sample)
+    }
+}
+
+fn fullscreen_tick(window: HWND, widget: &Widget) {
+    if !widget.settings.get().fullscreen {
+        return;
+    }
+    let Some(sample) = foreground_sample(window) else {
+        reset_fullscreen_candidate(window, widget);
+        return;
+    };
+    let would_change = if sample.fullscreen {
+        !widget.full_override.get()
+            && unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 }
+    } else {
+        widget.full_hidden.get() || widget.full_override.get()
+    };
+    if !would_change {
+        reset_fullscreen_candidate(window, widget);
+        return;
+    }
+    // Keep visibility steady until the same foreground window has settled.
+    let now = Instant::now();
+    let settle = Duration::from_millis(u64::from(FULLSCREEN_SETTLE_MS));
+    let since = match widget.full_candidate.get() {
+        Some((previous, since)) if previous == sample => since,
+        _ => {
+            widget.full_candidate.set(Some((sample, now)));
+            now
         }
+    };
+    let remaining = settle.saturating_sub(now.duration_since(since));
+    if !remaining.is_zero() {
+        unsafe {
+            SetTimer(
+                window,
+                FULLSCREEN_SETTLE_TIMER,
+                (remaining.as_millis() as u32).max(10),
+                None,
+            )
+        };
+        return;
+    }
+    reset_fullscreen_candidate(window, widget);
+    if sample.fullscreen {
+        widget.full_hidden.set(true);
+        unsafe { ShowWindow(window, SW_HIDE) };
+    } else {
+        restore_after_fullscreen(window, widget);
     }
 }
 

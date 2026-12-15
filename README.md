@@ -7,14 +7,14 @@ Windows için Rust tabanlı, üstte kalabilen bir Android durum widget’ı. Pil
 1. `dist/Telio-Android.apk` dosyasını telefona kopyala, kur ve **Telio**’yu aç.
 2. Windows’un **Bluetooth ve cihazlar** ayarlarından telefonunu eşleştir.
 3. Telefonda **Bilgisayar seç** düğmesine bas, istenen **Yakındaki Cihazlar** iznini ver ve eşleştirdiğin Windows bilgisayarını seç. Ardından **Paylaşımı başlat** düğmesine bas.
-4. Bilgisayarda `dist/Telio-1.3.1.exe` dosyasını aç. **Telefon seç** menüsünden telefonunu seç. Telio, son başarılı bağlantıyı sonraki açılışta yeniden dener.
+4. Bilgisayarda `dist/Telio-1.3.2.exe` dosyasını aç. **Telefon seç** menüsünden telefonunu seç. Telio, son başarılı bağlantıyı sonraki açılışta yeniden dener.
 
 Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm ve üzerinden geçen süre görünür. Telio yeniden bağlanmayı dener. Paylaşımı telefondaki **Paylaşımı durdur** düğmesinden veya Telio bildiriminden kapatabilirsin.
 
 ## Widget kullanımı
 
 - `F3` tam görünüm ile mini mod arasında geçiş yapar. **Mini modda göster** menüsünden sıcaklık, zil modu, şarj kaynağı, ekran, ağ veya ses çıkışını seçebilirsin. `F2` üstte kalmayı değiştirir. `Enter` cihaz menüsünü açar.
-- Başlıktaki **×** widget’ı tepsiye gizler. Tepsi simgesi pil yüzdesini, şarjdayken de küçük bir şimşeği gösterir. Simgeye tıklayarak widget’ı geri açabilirsin. Bazı Windows kurulumlarında simge **Gizli simgeleri göster** alanındadır. Uygulamadan çıkmak için **Telio’dan çık** seçeneğini kullan.
+- Başlıktaki küçültme ve **×** düğmeleri widget’ı tepsiye gönderir. Tepsi simgesi pil yüzdesini, şarjdayken de küçük bir şimşeği gösterir. Simgeye tıklayarak widget’ı geri açabilirsin. Bazı Windows kurulumlarında simge **Gizli simgeleri göster** alanındadır. Uygulamadan çıkmak için **Telio’dan çık** seçeneğini kullan.
 - **Düşük pil uyarısı** için 1–99 arası özel bir yüzde girilebilir. Varsayılan %20’dir. **Şarj hedefi** 1–100 arasında seçilebilir ve bir şarj seansında bir kez bildirim verir. Alanı boş bırakarak ilgili bildirimi kapatabilirsin.
 - **Son 1 saat** grafiğinde şarja takma, çıkarma ve bağlantı kesilmesi işaretlenir. Ölçümün üzerine geldiğinde saat ve yüzde görünür. Son gözlenen şarj seansının süresi ve başlangıç/bitiş yüzdesi altta gösterilir. Grafik geçmişi oturum boyunca bellekte tutulur.
 - Global kısayol varsayılan olarak `Ctrl+Alt+T` ve menüden değiştirilebilir. Widget aynı ekrandaki tam ekran uygulamaların arkasına çekilir ve tam ekran kapanınca geri gelir. **Bağlantı teşhisi** eşleştirme, Bluetooth bağlantısı ve veri aşamalarını gösterir.
@@ -31,7 +31,7 @@ Veri yaklaşık üç saniyede bir güncellenir. Bağlantı koparsa son ölçüm 
 - Aksesuar listesi paylaşım için seçtiğin bilgisayarı içermez. Telio, Android’in bildirdiği aksesuar pil değerlerini ve uygun bağlı cihazlarda BLE Battery Service verisini okur. Pilini paylaşmayan aksesuarlar `—` ile görünür.
 - Telefon, seçtiğin eşleştirilmiş bilgisayara verileri şifreli Bluetooth bağlantısıyla gönderir. Ekran kilitliyken veri iletiminin sürmesi için uygulama, bilgisayar bağlıyken telefonu kısmi uyanık tutar.
 
-`Telio-1.3.1.exe --demo` örnek verilerle widget’ı açar.
+`Telio-1.3.2.exe --demo` örnek verilerle widget’ı açar.
 
 ## GitHub sürümleri
 
